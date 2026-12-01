@@ -182,14 +182,21 @@ If there is an error, the function will return an ErrorCode (which can be tested
               maxSymbolValuePtr[0] and tableLogPtr[0] will also be updated with their respective values */
 FSE_PUBLIC_API size_t FSE_readNCount (short* normalizedCounter,
                            unsigned* maxSymbolValuePtr, unsigned* tableLogPtr,
-                           const void* rBuffer, size_t rBuffSize);
+                           const void* __sized_by(rBuffSize) rBuffer, size_t rBuffSize);
 
 /*! FSE_readNCount_bmi2():
  * Same as FSE_readNCount() but pass bmi2=1 when your CPU supports BMI2 and 0 otherwise.
  */
 FSE_PUBLIC_API size_t FSE_readNCount_bmi2(short* normalizedCounter,
                            unsigned* maxSymbolValuePtr, unsigned* tableLogPtr,
-                           const void* rBuffer, size_t rBuffSize, int bmi2);
+                           const void* __sized_by(rBuffSize) rBuffer, size_t rBuffSize, int bmi2);
+
+/*! FSE_readNCount_bounded():
+ * Same as FSE_readNCount_bmi2(), with the size of normalizedCounter given: it fails
+ * (maxSymbolValue_tooLarge) unless *maxSymbolValuePtr < nbCounters. */
+size_t FSE_readNCount_bounded(short* __counted_by(nbCounters) normalizedCounter, unsigned nbCounters,
+                           unsigned* maxSymbolValuePtr, unsigned* tableLogPtr,
+                           const void* __sized_by(rBuffSize) rBuffer, size_t rBuffSize, int bmi2);
 
 typedef unsigned FSE_DTable;   /* don't allocate that. It's just a way to be more restrictive than void* */
 
@@ -266,12 +273,12 @@ size_t FSE_buildCTable_wksp(FSE_CTable* ct, const short* normalizedCounter, unsi
 
 #define FSE_BUILD_DTABLE_WKSP_SIZE(maxTableLog, maxSymbolValue) (sizeof(short) * (maxSymbolValue + 1) + (1ULL << maxTableLog) + 8)
 #define FSE_BUILD_DTABLE_WKSP_SIZE_U32(maxTableLog, maxSymbolValue) ((FSE_BUILD_DTABLE_WKSP_SIZE(maxTableLog, maxSymbolValue) + sizeof(unsigned) - 1) / sizeof(unsigned))
-FSE_PUBLIC_API size_t FSE_buildDTable_wksp(FSE_DTable* dt, const short* normalizedCounter, unsigned maxSymbolValue, unsigned tableLog, void* workSpace, size_t wkspSize);
+FSE_PUBLIC_API size_t FSE_buildDTable_wksp(FSE_DTable* __counted_by(FSE_DTABLE_SIZE_U32(tableLog)) dt, const short* __counted_by(maxSymbolValue + 1) normalizedCounter, unsigned maxSymbolValue, unsigned tableLog, void* __sized_by(wkspSize) workSpace, size_t wkspSize);
 /**< Same as FSE_buildDTable(), using an externally allocated `workspace` produced with `FSE_BUILD_DTABLE_WKSP_SIZE_U32(maxSymbolValue)` */
 
 #define FSE_DECOMPRESS_WKSP_SIZE_U32(maxTableLog, maxSymbolValue) (FSE_DTABLE_SIZE_U32(maxTableLog) + 1 + FSE_BUILD_DTABLE_WKSP_SIZE_U32(maxTableLog, maxSymbolValue) + (FSE_MAX_SYMBOL_VALUE + 1) / 2 + 1)
 #define FSE_DECOMPRESS_WKSP_SIZE(maxTableLog, maxSymbolValue) (FSE_DECOMPRESS_WKSP_SIZE_U32(maxTableLog, maxSymbolValue) * sizeof(unsigned))
-size_t FSE_decompress_wksp_bmi2(void* dst, size_t dstCapacity, const void* cSrc, size_t cSrcSize, unsigned maxLog, void* workSpace, size_t wkspSize, int bmi2);
+size_t FSE_decompress_wksp_bmi2(void* __sized_by(dstCapacity) dst, size_t dstCapacity, const void* __sized_by(cSrcSize) cSrc, size_t cSrcSize, unsigned maxLog, void* __sized_by(wkspSize) workSpace, size_t wkspSize, int bmi2);
 /**< same as FSE_decompress(), using an externally allocated `workSpace` produced with `FSE_DECOMPRESS_WKSP_SIZE_U32(maxLog, maxSymbolValue)`.
  * Set bmi2 to 1 if your CPU supports BMI2 or 0 if it doesn't */
 

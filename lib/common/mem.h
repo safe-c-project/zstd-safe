@@ -428,10 +428,15 @@ MEM_STATIC void MEM_writeBEST(void* __sized_by(sizeof(size_t)) memPtr, size_t va
 MEM_STATIC void MEM_check(void) { DEBUG_STATIC_ASSERT((sizeof(size_t)==4) || (sizeof(size_t)==8)); }
 
 /* MEM_bytes(), MEM_cbytes() : zstd passes byte buffers as `void*` with a size. These
- * give one its byte type and its bounds, once, where it comes in. Trusted (Safe C):
- * a `void*` could point at memory that holds pointers, and the API says these hold
- * bytes. A null pointer, allowed with size 0, becomes an empty buffer that no access
- * can reach, so callers need no null test. Other compilers: a cast. */
+ * give one its byte type and its bounds, once, where it comes in. A null pointer,
+ * allowed with size 0, becomes an empty buffer that no access can reach, so callers
+ * need no null test.
+ * MEM_u32s() : a workspace, passed as `void*` with its size in bytes, as U32 cells;
+ * typed views of it (U16, BYTE, tables of integer structs) are then ordinary checked
+ * casts.
+ * Trusted (Safe C): a `void*` could point at memory that holds pointers. The API says
+ * these buffers hold bytes, and zstd's workspaces are its own integer scratch memory,
+ * 4-byte aligned as documented. Other compilers: casts. */
 #if defined(__SAFE_C__)
 ZSTD_SAFEC_TRUSTED MEM_STATIC BYTE* __counted_by(size)
 MEM_bytes(void* _Nullable __sized_by_or_null(size) p, size_t size)
@@ -447,9 +452,15 @@ MEM_cbytes(const void* _Nullable __sized_by_or_null(size) p, size_t size)
     if (p == NULL) return __unsafe_forge_bidi_indexable(const BYTE*, MEM_noBytes, 0);
     return __unsafe_forge_bidi_indexable(const BYTE*, p, size);
 }
+ZSTD_SAFEC_TRUSTED MEM_STATIC U32* __counted_by(size / sizeof(U32))
+MEM_u32s(void* __sized_by(size) p, size_t size)
+{
+    return __unsafe_forge_bidi_indexable(U32*, p, size / sizeof(U32) * sizeof(U32));
+}
 #else
 #  define MEM_bytes(p, size) ((BYTE*)(p))
 #  define MEM_cbytes(p, size) ((const BYTE*)(p))
+#  define MEM_u32s(p, size) ((U32*)(p))
 #endif
 
 #endif /* MEM_H_MODULE */

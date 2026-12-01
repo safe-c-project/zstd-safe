@@ -169,9 +169,9 @@ size_t HUF_buildCTable_wksp (HUF_CElt* tree,
  * `huffWeight` is destination buffer.
  * @return : size read from `src` , or an error Code .
  *  Note : Needed by HUF_readCTable() and HUF_readDTableXn() . */
-size_t HUF_readStats(BYTE* huffWeight, size_t hwSize,
-                     U32* rankStats, U32* nbSymbolsPtr, U32* tableLogPtr,
-                     const void* src, size_t srcSize);
+size_t HUF_readStats(BYTE* __counted_by(hwSize) huffWeight, size_t hwSize,
+                     U32* __counted_by(HUF_TABLELOG_MAX + 1) rankStats, U32* nbSymbolsPtr, U32* tableLogPtr,
+                     const void* __sized_by(srcSize) src, size_t srcSize);
 
 /*! HUF_readStats_wksp() :
  * Same as HUF_readStats() but takes an external workspace which must be
@@ -180,10 +180,10 @@ size_t HUF_readStats(BYTE* huffWeight, size_t hwSize,
  */
 #define HUF_READ_STATS_WORKSPACE_SIZE_U32 FSE_DECOMPRESS_WKSP_SIZE_U32(6, HUF_TABLELOG_MAX-1)
 #define HUF_READ_STATS_WORKSPACE_SIZE (HUF_READ_STATS_WORKSPACE_SIZE_U32 * sizeof(unsigned))
-size_t HUF_readStats_wksp(BYTE* huffWeight, size_t hwSize,
-                          U32* rankStats, U32* nbSymbolsPtr, U32* tableLogPtr,
-                          const void* src, size_t srcSize,
-                          void* workspace, size_t wkspSize,
+size_t HUF_readStats_wksp(BYTE* __counted_by(hwSize) huffWeight, size_t hwSize,
+                          U32* __counted_by(HUF_TABLELOG_MAX + 1) rankStats, U32* nbSymbolsPtr, U32* tableLogPtr,
+                          const void* __sized_by(srcSize) src, size_t srcSize,
+                          void* __sized_by(wkspSize) workspace, size_t wkspSize,
                           int flags);
 
 /** HUF_readCTable() :

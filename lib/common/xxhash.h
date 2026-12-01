@@ -514,7 +514,13 @@
 #  endif
 #endif
 
-#if defined (__GNUC__)
+#include "safec.h"  /* Safe C annotations; nothing for other compilers */
+#if defined(__SAFE_C__)
+#  define XXH_NULLABLE _Nullable  /* Safe C: may be null, checked before use */
+#else
+#  define XXH_NULLABLE
+#endif
+#if defined (__GNUC__) && !defined(__SAFE_C__) /* Safe C: these promises are not checked */
 # define XXH_CONSTF  __attribute__((const))
 # define XXH_PUREF   __attribute__((pure))
 # define XXH_MALLOCF __attribute__((malloc))
@@ -651,7 +657,7 @@ typedef struct XXH32_state_s XXH32_state_t;
  *
  * @note Must be freed with XXH32_freeState().
  */
-XXH_PUBLIC_API XXH_MALLOCF XXH32_state_t* XXH32_createState(void);
+XXH_PUBLIC_API XXH_MALLOCF XXH32_state_t* XXH_NULLABLE XXH32_createState(void);
 /*!
  * @brief Frees an @ref XXH32_state_t.
  *
@@ -662,7 +668,7 @@ XXH_PUBLIC_API XXH_MALLOCF XXH32_state_t* XXH32_createState(void);
  * @note @p statePtr must be allocated with XXH32_createState().
  *
  */
-XXH_PUBLIC_API XXH_errorcode  XXH32_freeState(XXH32_state_t* statePtr);
+XXH_PUBLIC_API XXH_errorcode  XXH32_freeState(XXH32_state_t* XXH_NULLABLE statePtr);
 /*!
  * @brief Copies one @ref XXH32_state_t to another.
  *
@@ -920,7 +926,7 @@ typedef struct XXH64_state_s XXH64_state_t;   /* incomplete type */
  *
  * @note Must be freed with XXH64_freeState().
  */
-XXH_PUBLIC_API XXH_MALLOCF XXH64_state_t* XXH64_createState(void);
+XXH_PUBLIC_API XXH_MALLOCF XXH64_state_t* XXH_NULLABLE XXH64_createState(void);
 
 /*!
  * @brief Frees an @ref XXH64_state_t.
@@ -931,7 +937,7 @@ XXH_PUBLIC_API XXH_MALLOCF XXH64_state_t* XXH64_createState(void);
  *
  * @note @p statePtr must be allocated with XXH64_createState().
  */
-XXH_PUBLIC_API XXH_errorcode  XXH64_freeState(XXH64_state_t* statePtr);
+XXH_PUBLIC_API XXH_errorcode  XXH64_freeState(XXH64_state_t* XXH_NULLABLE statePtr);
 
 /*!
  * @brief Copies one @ref XXH64_state_t to another.
@@ -2237,7 +2243,7 @@ XXH3_128bits_reset_withSecretandSeed(XXH_NOESCAPE XXH3_state_t* statePtr,
    /* prefer __packed__ structures (method 1) for GCC
     * < ARMv7 with unaligned access (e.g. Raspbian armhf) still uses byte shifting, so we use memcpy
     * which for some reason does unaligned loads. */
-#  if defined(__GNUC__) && !(defined(__ARM_ARCH) && __ARM_ARCH < 7 && defined(__ARM_FEATURE_UNALIGNED))
+#  if defined(__GNUC__) && !defined(__SAFE_C__) && !(defined(__ARM_ARCH) && __ARM_ARCH < 7 && defined(__ARM_FEATURE_UNALIGNED))
 #    define XXH_FORCE_MEMORY_ACCESS 1
 #  endif
 #endif
@@ -2334,13 +2340,16 @@ extern "C" {
  * @internal
  * @brief Modify this function to use a different routine than malloc().
  */
-static XXH_MALLOCF void* XXH_malloc(size_t s) { return malloc(s); }
+#if defined(__SAFE_C__)
+__attribute__((alloc_size(1)))  /* Safe C: callers get the bounds asked for */
+#endif
+static XXH_MALLOCF void* XXH_NULLABLE XXH_malloc(size_t s) { return malloc(s); }
 
 /*!
  * @internal
  * @brief Modify this function to use a different routine than free().
  */
-static void XXH_free(void* p) { free(p); }
+static void XXH_free(void* XXH_NULLABLE p) { free(p); }
 
 #if defined (__cplusplus)
 } /* extern "C" */
@@ -2355,7 +2364,7 @@ extern "C" {
  * @internal
  * @brief Modify this function to use a different routine than memcpy().
  */
-static void* XXH_memcpy(void* dest, const void* src, size_t size)
+static void* XXH_memcpy(void* __sized_by(size) dest, const void* __sized_by(size) src, size_t size)
 {
     return memcpy(dest,src,size);
 }
@@ -2459,7 +2468,7 @@ static void* XXH_memcpy(void* dest, const void* src, size_t size)
  * We also use it to prevent unwanted constant folding for AArch64 in
  * XXH3_initCustomSecret_scalar().
  */
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__SAFE_C__)
 #  define XXH_COMPILER_GUARD(var) __asm__("" : "+r" (var))
 #else
 #  define XXH_COMPILER_GUARD(var) ((void)0)
@@ -2490,6 +2499,26 @@ static void* XXH_memcpy(void* dest, const void* src, size_t size)
 #endif
 typedef XXH32_hash_t xxh_u32;
 
+#if defined(__SAFE_C__)
+#  define XXH_SAFEC_BUILD 1  /* Safe C reads through memcpy only */
+#else
+#  define XXH_SAFEC_BUILD 0
+#endif
+/* XXH_bytes() : the caller's input, passed as `void*` with its length, as bytes.
+ * Trusted (Safe C): the API says it holds `len` bytes; NULL is allowed with len 0 and
+ * becomes an empty buffer. Other compilers: a cast. */
+#if defined(__SAFE_C__)
+__unsafe _Trusted static const xxh_u8* __counted_by(len)
+XXH_bytes(const void* _Nullable __sized_by_or_null(len) input, size_t len)
+{
+    static const xxh_u8 XXH_noBytes[1] = { 0 };
+    if (input == NULL) return __unsafe_forge_bidi_indexable(const xxh_u8*, XXH_noBytes, 0);
+    return __unsafe_forge_bidi_indexable(const xxh_u8*, input, len);
+}
+#else
+#  define XXH_bytes(input, len) ((const xxh_u8*)(input))
+#endif
+
 #ifdef XXH_OLD_NAMES
 #  warning "XXH_OLD_NAMES is planned to be removed starting v0.9. If the program depends on it, consider moving away from it by employing newer type names directly"
 #  define BYTE xxh_u8
@@ -2505,7 +2534,7 @@ extern "C" {
 
 /*!
  * @internal
- * @fn xxh_u32 XXH_read32(const void* ptr)
+ * @fn xxh_u32 XXH_read32(const void* __sized_by(4) ptr)
  * @brief Reads an unaligned 32-bit integer from @p ptr in native endianness.
  *
  * Affected by @ref XXH_FORCE_MEMORY_ACCESS.
@@ -2516,7 +2545,7 @@ extern "C" {
 
 /*!
  * @internal
- * @fn xxh_u32 XXH_readLE32(const void* ptr)
+ * @fn xxh_u32 XXH_readLE32(const void* __sized_by(4) ptr)
  * @brief Reads an unaligned 32-bit little endian integer from @p ptr.
  *
  * Affected by @ref XXH_FORCE_MEMORY_ACCESS.
@@ -2527,7 +2556,7 @@ extern "C" {
 
 /*!
  * @internal
- * @fn xxh_u32 XXH_readBE32(const void* ptr)
+ * @fn xxh_u32 XXH_readBE32(const void* __sized_by(4) ptr)
  * @brief Reads an unaligned 32-bit big endian integer from @p ptr.
  *
  * Affected by @ref XXH_FORCE_MEMORY_ACCESS.
@@ -2538,7 +2567,7 @@ extern "C" {
 
 /*!
  * @internal
- * @fn xxh_u32 XXH_readLE32_align(const void* ptr, XXH_alignment align)
+ * @fn xxh_u32 XXH_readLE32_align(const void* __sized_by(4) ptr, XXH_alignment align)
  * @brief Like @ref XXH_readLE32(), but has an option for aligned reads.
  *
  * Affected by @ref XXH_FORCE_MEMORY_ACCESS.
@@ -2564,7 +2593,7 @@ extern "C" {
  * Force direct memory access. Only works on CPU which support unaligned memory
  * access in hardware.
  */
-static xxh_u32 XXH_read32(const void* memPtr) { return *(const xxh_u32*) memPtr; }
+static xxh_u32 XXH_read32(const void* __sized_by(4) memPtr) { return *(const xxh_u32*) memPtr; }
 
 #elif (defined(XXH_FORCE_MEMORY_ACCESS) && (XXH_FORCE_MEMORY_ACCESS==1))
 
@@ -2578,7 +2607,7 @@ static xxh_u32 XXH_read32(const void* memPtr) { return *(const xxh_u32*) memPtr;
 #ifdef XXH_OLD_NAMES
 typedef union { xxh_u32 u32; } __attribute__((packed)) unalign;
 #endif
-static xxh_u32 XXH_read32(const void* ptr)
+static xxh_u32 XXH_read32(const void* __sized_by(4) ptr)
 {
     typedef __attribute__((aligned(1))) xxh_u32 xxh_unalign32;
     return *((const xxh_unalign32*)ptr);
@@ -2590,7 +2619,7 @@ static xxh_u32 XXH_read32(const void* ptr)
  * Portable and safe solution. Generally efficient.
  * see: https://fastcompression.blogspot.com/2015/08/accessing-unaligned-memory.html
  */
-static xxh_u32 XXH_read32(const void* memPtr)
+static xxh_u32 XXH_read32(const void* __sized_by(4) memPtr)
 {
     xxh_u32 val;
     XXH_memcpy(&val, memPtr, sizeof(val));
@@ -2703,7 +2732,9 @@ static int XXH_isLittleEndian(void)
 #  define XXH_UNREACHABLE()
 #endif
 
-#if XXH_HAS_BUILTIN(__builtin_assume)
+#if defined(__SAFE_C__)
+#  define XXH_ASSUME(c) ((void)0)
+#elif XXH_HAS_BUILTIN(__builtin_assume)
 #  define XXH_ASSUME(c) __builtin_assume(c)
 #else
 #  define XXH_ASSUME(c) if (!(c)) { XXH_UNREACHABLE(); }
@@ -2778,7 +2809,7 @@ typedef enum {
  */
 #if (defined(XXH_FORCE_MEMORY_ACCESS) && (XXH_FORCE_MEMORY_ACCESS==3))
 
-XXH_FORCE_INLINE xxh_u32 XXH_readLE32(const void* memPtr)
+XXH_FORCE_INLINE xxh_u32 XXH_readLE32(const void* __sized_by(4) memPtr)
 {
     const xxh_u8* bytePtr = (const xxh_u8 *)memPtr;
     return bytePtr[0]
@@ -2787,7 +2818,7 @@ XXH_FORCE_INLINE xxh_u32 XXH_readLE32(const void* memPtr)
          | ((xxh_u32)bytePtr[3] << 24);
 }
 
-XXH_FORCE_INLINE xxh_u32 XXH_readBE32(const void* memPtr)
+XXH_FORCE_INLINE xxh_u32 XXH_readBE32(const void* __sized_by(4) memPtr)
 {
     const xxh_u8* bytePtr = (const xxh_u8 *)memPtr;
     return bytePtr[3]
@@ -2797,24 +2828,26 @@ XXH_FORCE_INLINE xxh_u32 XXH_readBE32(const void* memPtr)
 }
 
 #else
-XXH_FORCE_INLINE xxh_u32 XXH_readLE32(const void* ptr)
+XXH_FORCE_INLINE xxh_u32 XXH_readLE32(const void* __sized_by(4) ptr)
 {
     return XXH_CPU_LITTLE_ENDIAN ? XXH_read32(ptr) : XXH_swap32(XXH_read32(ptr));
 }
 
-static xxh_u32 XXH_readBE32(const void* ptr)
+static xxh_u32 XXH_readBE32(const void* __sized_by(4) ptr)
 {
     return XXH_CPU_LITTLE_ENDIAN ? XXH_swap32(XXH_read32(ptr)) : XXH_read32(ptr);
 }
 #endif
 
 XXH_FORCE_INLINE xxh_u32
-XXH_readLE32_align(const void* ptr, XXH_alignment align)
+XXH_readLE32_align(const void* __sized_by(4) ptr, XXH_alignment align)
 {
-    if (align==XXH_unaligned) {
+    if (align==XXH_unaligned || XXH_SAFEC_BUILD) {
         return XXH_readLE32(ptr);
     } else {
+#if !defined(__SAFE_C__)
         return XXH_CPU_LITTLE_ENDIAN ? *(const xxh_u32*)ptr : XXH_swap32(*(const xxh_u32*)ptr);
+#endif
     }
 }
 
@@ -2948,7 +2981,7 @@ static xxh_u32 XXH32_avalanche(xxh_u32 hash)
  * @see XXH64_finalize().
  */
 static XXH_PUREF xxh_u32
-XXH32_finalize(xxh_u32 hash, const xxh_u8* ptr, size_t len, XXH_alignment align)
+XXH32_finalize(xxh_u32 hash, const xxh_u8* __bidi_indexable ptr, size_t len, XXH_alignment align)
 {
 #define XXH_PROCESS1 do {                             \
     hash += (*ptr++) * XXH_PRIME32_5;                 \
@@ -3037,7 +3070,7 @@ XXH32_finalize(xxh_u32 hash, const xxh_u8* ptr, size_t len, XXH_alignment align)
  * @return The calculated hash.
  */
 XXH_FORCE_INLINE XXH_PUREF xxh_u32
-XXH32_endian_align(const xxh_u8* input, size_t len, xxh_u32 seed, XXH_alignment align)
+XXH32_endian_align(const xxh_u8* __bidi_indexable input, size_t len, xxh_u32 seed, XXH_alignment align)
 {
     xxh_u32 h32;
 
@@ -3081,10 +3114,10 @@ XXH_PUBLIC_API XXH32_hash_t XXH32 (const void* input, size_t len, XXH32_hash_t s
 #else
     if (XXH_FORCE_ALIGN_CHECK) {
         if ((((size_t)input) & 3) == 0) {   /* Input is 4-bytes aligned, leverage the speed benefit */
-            return XXH32_endian_align((const xxh_u8*)input, len, seed, XXH_aligned);
+            return XXH32_endian_align(XXH_bytes(input, len), len, seed, XXH_aligned);
     }   }
 
-    return XXH32_endian_align((const xxh_u8*)input, len, seed, XXH_unaligned);
+    return XXH32_endian_align(XXH_bytes(input, len), len, seed, XXH_unaligned);
 #endif
 }
 
@@ -3093,12 +3126,12 @@ XXH_PUBLIC_API XXH32_hash_t XXH32 (const void* input, size_t len, XXH32_hash_t s
 /*******   Hash streaming   *******/
 #ifndef XXH_NO_STREAM
 /*! @ingroup XXH32_family */
-XXH_PUBLIC_API XXH32_state_t* XXH32_createState(void)
+XXH_PUBLIC_API XXH32_state_t* XXH_NULLABLE XXH32_createState(void)
 {
     return (XXH32_state_t*)XXH_malloc(sizeof(XXH32_state_t));
 }
 /*! @ingroup XXH32_family */
-XXH_PUBLIC_API XXH_errorcode XXH32_freeState(XXH32_state_t* statePtr)
+XXH_PUBLIC_API XXH_errorcode XXH32_freeState(XXH32_state_t* XXH_NULLABLE statePtr)
 {
     XXH_free(statePtr);
     return XXH_OK;
@@ -3132,7 +3165,7 @@ XXH32_update(XXH32_state_t* state, const void* input, size_t len)
         return XXH_OK;
     }
 
-    {   const xxh_u8* p = (const xxh_u8*)input;
+    {   const xxh_u8* p = XXH_bytes(input, len);
         const xxh_u8* const bEnd = p + len;
 
         state->total_len_32 += (XXH32_hash_t)len;
@@ -3240,7 +3273,7 @@ typedef XXH64_hash_t xxh_u64;
 #elif (defined(XXH_FORCE_MEMORY_ACCESS) && (XXH_FORCE_MEMORY_ACCESS==2))
 
 /* Force direct memory access. Only works on CPU which support unaligned memory access in hardware */
-static xxh_u64 XXH_read64(const void* memPtr)
+static xxh_u64 XXH_read64(const void* __sized_by(8) memPtr)
 {
     return *(const xxh_u64*) memPtr;
 }
@@ -3257,7 +3290,7 @@ static xxh_u64 XXH_read64(const void* memPtr)
 #ifdef XXH_OLD_NAMES
 typedef union { xxh_u32 u32; xxh_u64 u64; } __attribute__((packed)) unalign64;
 #endif
-static xxh_u64 XXH_read64(const void* ptr)
+static xxh_u64 XXH_read64(const void* __sized_by(8) ptr)
 {
     typedef __attribute__((aligned(1))) xxh_u64 xxh_unalign64;
     return *((const xxh_unalign64*)ptr);
@@ -3269,7 +3302,7 @@ static xxh_u64 XXH_read64(const void* ptr)
  * Portable and safe solution. Generally efficient.
  * see: https://fastcompression.blogspot.com/2015/08/accessing-unaligned-memory.html
  */
-static xxh_u64 XXH_read64(const void* memPtr)
+static xxh_u64 XXH_read64(const void* __sized_by(8) memPtr)
 {
     xxh_u64 val;
     XXH_memcpy(&val, memPtr, sizeof(val));
@@ -3300,7 +3333,7 @@ static xxh_u64 XXH_swap64(xxh_u64 x)
 /* XXH_FORCE_MEMORY_ACCESS==3 is an endian-independent byteshift load. */
 #if (defined(XXH_FORCE_MEMORY_ACCESS) && (XXH_FORCE_MEMORY_ACCESS==3))
 
-XXH_FORCE_INLINE xxh_u64 XXH_readLE64(const void* memPtr)
+XXH_FORCE_INLINE xxh_u64 XXH_readLE64(const void* __sized_by(8) memPtr)
 {
     const xxh_u8* bytePtr = (const xxh_u8 *)memPtr;
     return bytePtr[0]
@@ -3313,7 +3346,7 @@ XXH_FORCE_INLINE xxh_u64 XXH_readLE64(const void* memPtr)
          | ((xxh_u64)bytePtr[7] << 56);
 }
 
-XXH_FORCE_INLINE xxh_u64 XXH_readBE64(const void* memPtr)
+XXH_FORCE_INLINE xxh_u64 XXH_readBE64(const void* __sized_by(8) memPtr)
 {
     const xxh_u8* bytePtr = (const xxh_u8 *)memPtr;
     return bytePtr[7]
@@ -3327,24 +3360,26 @@ XXH_FORCE_INLINE xxh_u64 XXH_readBE64(const void* memPtr)
 }
 
 #else
-XXH_FORCE_INLINE xxh_u64 XXH_readLE64(const void* ptr)
+XXH_FORCE_INLINE xxh_u64 XXH_readLE64(const void* __sized_by(8) ptr)
 {
     return XXH_CPU_LITTLE_ENDIAN ? XXH_read64(ptr) : XXH_swap64(XXH_read64(ptr));
 }
 
-static xxh_u64 XXH_readBE64(const void* ptr)
+static xxh_u64 XXH_readBE64(const void* __sized_by(8) ptr)
 {
     return XXH_CPU_LITTLE_ENDIAN ? XXH_swap64(XXH_read64(ptr)) : XXH_read64(ptr);
 }
 #endif
 
 XXH_FORCE_INLINE xxh_u64
-XXH_readLE64_align(const void* ptr, XXH_alignment align)
+XXH_readLE64_align(const void* __sized_by(8) ptr, XXH_alignment align)
 {
-    if (align==XXH_unaligned)
+    if (align==XXH_unaligned || XXH_SAFEC_BUILD)
         return XXH_readLE64(ptr);
+#if !defined(__SAFE_C__)
     else
         return XXH_CPU_LITTLE_ENDIAN ? *(const xxh_u64*)ptr : XXH_swap64(*(const xxh_u64*)ptr);
+#endif
 }
 
 
@@ -3436,7 +3471,7 @@ static xxh_u64 XXH64_avalanche(xxh_u64 hash)
  * @see XXH32_finalize().
  */
 static XXH_PUREF xxh_u64
-XXH64_finalize(xxh_u64 hash, const xxh_u8* ptr, size_t len, XXH_alignment align)
+XXH64_finalize(xxh_u64 hash, const xxh_u8* __bidi_indexable ptr, size_t len, XXH_alignment align)
 {
     if (ptr==NULL) XXH_ASSERT(len == 0);
     len &= 31;
@@ -3480,7 +3515,7 @@ XXH64_finalize(xxh_u64 hash, const xxh_u8* ptr, size_t len, XXH_alignment align)
  * @return The calculated hash.
  */
 XXH_FORCE_INLINE XXH_PUREF xxh_u64
-XXH64_endian_align(const xxh_u8* input, size_t len, xxh_u64 seed, XXH_alignment align)
+XXH64_endian_align(const xxh_u8* __bidi_indexable input, size_t len, xxh_u64 seed, XXH_alignment align)
 {
     xxh_u64 h64;
     if (input==NULL) XXH_ASSERT(len == 0);
@@ -3528,10 +3563,10 @@ XXH_PUBLIC_API XXH64_hash_t XXH64 (XXH_NOESCAPE const void* input, size_t len, X
 #else
     if (XXH_FORCE_ALIGN_CHECK) {
         if ((((size_t)input) & 7)==0) {  /* Input is aligned, let's leverage the speed advantage */
-            return XXH64_endian_align((const xxh_u8*)input, len, seed, XXH_aligned);
+            return XXH64_endian_align(XXH_bytes(input, len), len, seed, XXH_aligned);
     }   }
 
-    return XXH64_endian_align((const xxh_u8*)input, len, seed, XXH_unaligned);
+    return XXH64_endian_align(XXH_bytes(input, len), len, seed, XXH_unaligned);
 
 #endif
 }
@@ -3539,12 +3574,12 @@ XXH_PUBLIC_API XXH64_hash_t XXH64 (XXH_NOESCAPE const void* input, size_t len, X
 /*******   Hash Streaming   *******/
 #ifndef XXH_NO_STREAM
 /*! @ingroup XXH64_family*/
-XXH_PUBLIC_API XXH64_state_t* XXH64_createState(void)
+XXH_PUBLIC_API XXH64_state_t* XXH_NULLABLE XXH64_createState(void)
 {
     return (XXH64_state_t*)XXH_malloc(sizeof(XXH64_state_t));
 }
 /*! @ingroup XXH64_family */
-XXH_PUBLIC_API XXH_errorcode XXH64_freeState(XXH64_state_t* statePtr)
+XXH_PUBLIC_API XXH_errorcode XXH64_freeState(XXH64_state_t* XXH_NULLABLE statePtr)
 {
     XXH_free(statePtr);
     return XXH_OK;
@@ -3577,7 +3612,7 @@ XXH64_update (XXH_NOESCAPE XXH64_state_t* state, XXH_NOESCAPE const void* input,
         return XXH_OK;
     }
 
-    {   const xxh_u8* p = (const xxh_u8*)input;
+    {   const xxh_u8* p = XXH_bytes(input, len);
         const xxh_u8* const bEnd = p + len;
 
         state->total_len += len;

@@ -39,11 +39,17 @@ const char* HUF_getErrorName(size_t code) { return ERR_getErrorName(code); }
 /*-**************************************************************
 *  FSE NCount encoding-decoding
 ****************************************************************/
+static size_t FSE_readNCount_body_default(
+        short* __counted_by(nbCounters) normalizedCounter, unsigned nbCounters,
+        unsigned* maxSVPtr, unsigned* tableLogPtr,
+        const void* __sized_by(hbSize) headerBuffer, size_t hbSize);
+
 FORCE_INLINE_TEMPLATE
-size_t FSE_readNCount_body(short* normalizedCounter, unsigned* maxSVPtr, unsigned* tableLogPtr,
-                           const void* headerBuffer, size_t hbSize)
+size_t FSE_readNCount_body(short* __counted_by(nbCounters) normalizedCounter, unsigned nbCounters,
+                           unsigned* maxSVPtr, unsigned* tableLogPtr,
+                           const void* __sized_by(hbSize) headerBuffer, size_t hbSize)
 {
-    const BYTE* const istart = (const BYTE*) headerBuffer;
+    const BYTE* const istart = MEM_cbytes(headerBuffer, hbSize);
     const BYTE* const iend = istart + hbSize;
     const BYTE* ip = istart;
     int nbBits;
@@ -55,11 +61,12 @@ size_t FSE_readNCount_body(short* normalizedCounter, unsigned* maxSVPtr, unsigne
     unsigned const maxSV1 = *maxSVPtr + 1;
     int previous0 = 0;
 
+    if (maxSV1 > nbCounters) return ERROR(maxSymbolValue_tooLarge);
     if (hbSize < 8) {
         /* This function only works when hbSize >= 8 */
         char buffer[8] = {0};
         ZSTD_memcpy(buffer, headerBuffer, hbSize);
-        {   size_t const countSize = FSE_readNCount(normalizedCounter, maxSVPtr, tableLogPtr,
+        {   size_t const countSize = FSE_readNCount_body_default(normalizedCounter, nbCounters, maxSVPtr, tableLogPtr,
                                                     buffer, sizeof(buffer));
             if (FSE_isError(countSize)) return countSize;
             if (countSize > hbSize) return ERROR(corruption_detected);
@@ -189,37 +196,53 @@ size_t FSE_readNCount_body(short* normalizedCounter, unsigned* maxSVPtr, unsigne
 
 /* Avoids the FORCE_INLINE of the _body() function. */
 static size_t FSE_readNCount_body_default(
-        short* normalizedCounter, unsigned* maxSVPtr, unsigned* tableLogPtr,
-        const void* headerBuffer, size_t hbSize)
+        short* __counted_by(nbCounters) normalizedCounter, unsigned nbCounters,
+        unsigned* maxSVPtr, unsigned* tableLogPtr,
+        const void* __sized_by(hbSize) headerBuffer, size_t hbSize)
 {
-    return FSE_readNCount_body(normalizedCounter, maxSVPtr, tableLogPtr, headerBuffer, hbSize);
+    return FSE_readNCount_body(normalizedCounter, nbCounters, maxSVPtr, tableLogPtr, headerBuffer, hbSize);
 }
 
 #if DYNAMIC_BMI2
 BMI2_TARGET_ATTRIBUTE static size_t FSE_readNCount_body_bmi2(
-        short* normalizedCounter, unsigned* maxSVPtr, unsigned* tableLogPtr,
-        const void* headerBuffer, size_t hbSize)
+        short* __counted_by(nbCounters) normalizedCounter, unsigned nbCounters,
+        unsigned* maxSVPtr, unsigned* tableLogPtr,
+        const void* __sized_by(hbSize) headerBuffer, size_t hbSize)
 {
-    return FSE_readNCount_body(normalizedCounter, maxSVPtr, tableLogPtr, headerBuffer, hbSize);
+    return FSE_readNCount_body(normalizedCounter, nbCounters, maxSVPtr, tableLogPtr, headerBuffer, hbSize);
 }
 #else
 #define FSE_readNCount_body_bmi2 FSE_readNCount_body_default
 #endif
 
-size_t FSE_readNCount_bmi2(
-        short* normalizedCounter, unsigned* maxSVPtr, unsigned* tableLogPtr,
-        const void* headerBuffer, size_t hbSize, int bmi2)
+size_t FSE_readNCount_bounded(
+        short* __counted_by(nbCounters) normalizedCounter, unsigned nbCounters,
+        unsigned* maxSVPtr, unsigned* tableLogPtr,
+        const void* __sized_by(hbSize) headerBuffer, size_t hbSize, int bmi2)
 {
     if (ZSTD_USE_BMI2(bmi2)) {
-        return FSE_readNCount_body_bmi2(normalizedCounter, maxSVPtr, tableLogPtr, headerBuffer, hbSize);
+        return FSE_readNCount_body_bmi2(normalizedCounter, nbCounters, maxSVPtr, tableLogPtr, headerBuffer, hbSize);
     }
     (void)bmi2;
-    return FSE_readNCount_body_default(normalizedCounter, maxSVPtr, tableLogPtr, headerBuffer, hbSize);
+    return FSE_readNCount_body_default(normalizedCounter, nbCounters, maxSVPtr, tableLogPtr, headerBuffer, hbSize);
+}
+
+/* Trusted (Safe C): fse.h asks the caller for *maxSVPtr+1 cells at normalizedCounter, a
+ * size behind a pointer that Safe C cannot take as a count. zstd's own callers use
+ * FSE_readNCount_bounded(), which is checked. */
+ZSTD_SAFEC_TRUSTED size_t FSE_readNCount_bmi2(
+        short* normalizedCounter, unsigned* maxSVPtr, unsigned* tableLogPtr,
+        const void* __sized_by(hbSize) headerBuffer, size_t hbSize, int bmi2)
+{
+    unsigned const nbCounters = *maxSVPtr + 1;
+    return FSE_readNCount_bounded(
+        __unsafe_forge_bidi_indexable(short*, normalizedCounter, nbCounters * sizeof(short)), nbCounters,
+        maxSVPtr, tableLogPtr, headerBuffer, hbSize, bmi2);
 }
 
 size_t FSE_readNCount(
         short* normalizedCounter, unsigned* maxSVPtr, unsigned* tableLogPtr,
-        const void* headerBuffer, size_t hbSize)
+        const void* __sized_by(hbSize) headerBuffer, size_t hbSize)
 {
     return FSE_readNCount_bmi2(normalizedCounter, maxSVPtr, tableLogPtr, headerBuffer, hbSize, /* bmi2 */ 0);
 }
@@ -232,23 +255,23 @@ size_t FSE_readNCount(
     @return : size read from `src` , or an error Code .
     Note : Needed by HUF_readCTable() and HUF_readDTableX?() .
 */
-size_t HUF_readStats(BYTE* huffWeight, size_t hwSize, U32* rankStats,
+size_t HUF_readStats(BYTE* __counted_by(hwSize) huffWeight, size_t hwSize, U32* __counted_by(HUF_TABLELOG_MAX + 1) rankStats,
                      U32* nbSymbolsPtr, U32* tableLogPtr,
-                     const void* src, size_t srcSize)
+                     const void* __sized_by(srcSize) src, size_t srcSize)
 {
     U32 wksp[HUF_READ_STATS_WORKSPACE_SIZE_U32];
     return HUF_readStats_wksp(huffWeight, hwSize, rankStats, nbSymbolsPtr, tableLogPtr, src, srcSize, wksp, sizeof(wksp), /* flags */ 0);
 }
 
 FORCE_INLINE_TEMPLATE size_t
-HUF_readStats_body(BYTE* huffWeight, size_t hwSize, U32* rankStats,
+HUF_readStats_body(BYTE* __counted_by(hwSize) huffWeight, size_t hwSize, U32* __counted_by(HUF_TABLELOG_MAX + 1) rankStats,
                    U32* nbSymbolsPtr, U32* tableLogPtr,
-                   const void* src, size_t srcSize,
-                   void* workSpace, size_t wkspSize,
+                   const void* __sized_by(srcSize) src, size_t srcSize,
+                   void* __sized_by(wkspSize) workSpace, size_t wkspSize,
                    int bmi2)
 {
     U32 weightTotal;
-    const BYTE* ip = (const BYTE*) src;
+    const BYTE* ip = MEM_cbytes(src, srcSize);
     size_t iSize;
     size_t oSize;
 
@@ -307,19 +330,19 @@ HUF_readStats_body(BYTE* huffWeight, size_t hwSize, U32* rankStats,
 }
 
 /* Avoids the FORCE_INLINE of the _body() function. */
-static size_t HUF_readStats_body_default(BYTE* huffWeight, size_t hwSize, U32* rankStats,
+static size_t HUF_readStats_body_default(BYTE* __counted_by(hwSize) huffWeight, size_t hwSize, U32* __counted_by(HUF_TABLELOG_MAX + 1) rankStats,
                      U32* nbSymbolsPtr, U32* tableLogPtr,
-                     const void* src, size_t srcSize,
-                     void* workSpace, size_t wkspSize)
+                     const void* __sized_by(srcSize) src, size_t srcSize,
+                     void* __sized_by(wkspSize) workSpace, size_t wkspSize)
 {
     return HUF_readStats_body(huffWeight, hwSize, rankStats, nbSymbolsPtr, tableLogPtr, src, srcSize, workSpace, wkspSize, 0);
 }
 
 #if DYNAMIC_BMI2
-static BMI2_TARGET_ATTRIBUTE size_t HUF_readStats_body_bmi2(BYTE* huffWeight, size_t hwSize, U32* rankStats,
+static BMI2_TARGET_ATTRIBUTE size_t HUF_readStats_body_bmi2(BYTE* __counted_by(hwSize) huffWeight, size_t hwSize, U32* __counted_by(HUF_TABLELOG_MAX + 1) rankStats,
                      U32* nbSymbolsPtr, U32* tableLogPtr,
-                     const void* src, size_t srcSize,
-                     void* workSpace, size_t wkspSize)
+                     const void* __sized_by(srcSize) src, size_t srcSize,
+                     void* __sized_by(wkspSize) workSpace, size_t wkspSize)
 {
     return HUF_readStats_body(huffWeight, hwSize, rankStats, nbSymbolsPtr, tableLogPtr, src, srcSize, workSpace, wkspSize, 1);
 }
@@ -327,10 +350,10 @@ static BMI2_TARGET_ATTRIBUTE size_t HUF_readStats_body_bmi2(BYTE* huffWeight, si
 #define HUF_readStats_body_bmi2 HUF_readStats_body_default
 #endif
 
-size_t HUF_readStats_wksp(BYTE* huffWeight, size_t hwSize, U32* rankStats,
+size_t HUF_readStats_wksp(BYTE* __counted_by(hwSize) huffWeight, size_t hwSize, U32* __counted_by(HUF_TABLELOG_MAX + 1) rankStats,
                      U32* nbSymbolsPtr, U32* tableLogPtr,
-                     const void* src, size_t srcSize,
-                     void* workSpace, size_t wkspSize,
+                     const void* __sized_by(srcSize) src, size_t srcSize,
+                     void* __sized_by(wkspSize) workSpace, size_t wkspSize,
                      int flags)
 {
     if (ZSTD_USE_BMI2(flags & HUF_flags_bmi2)) {

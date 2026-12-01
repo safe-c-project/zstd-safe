@@ -23,18 +23,29 @@
 
 /* custom memory allocation functions */
 
-MEM_STATIC void* ZSTD_customMalloc(size_t size, ZSTD_customMem customMem)
+/* Safe C: alloc_size gives each caller a pointer with the bounds it asked for. The
+ * bodies are trusted: the application's customAlloc returns `size` bytes or NULL
+ * (zstd.h's contract for it), as malloc does. */
+#if defined(__SAFE_C__)
+#  define ZSTD_ALLOC_SIZE(n) __attribute__((alloc_size(n)))
+#else
+#  define ZSTD_ALLOC_SIZE(n)
+#endif
+
+ZSTD_SAFEC_TRUSTED MEM_STATIC ZSTD_ALLOC_SIZE(1)
+void* ZSTD_NULLABLE ZSTD_customMalloc(size_t size, ZSTD_customMem customMem)
 {
     if (customMem.customAlloc)
         return customMem.customAlloc(customMem.opaque, size);
     return ZSTD_malloc(size);
 }
 
-MEM_STATIC void* ZSTD_customCalloc(size_t size, ZSTD_customMem customMem)
+ZSTD_SAFEC_TRUSTED MEM_STATIC ZSTD_ALLOC_SIZE(1)
+void* ZSTD_NULLABLE ZSTD_customCalloc(size_t size, ZSTD_customMem customMem)
 {
     if (customMem.customAlloc) {
         /* calloc implemented as malloc+memset */
-        void* const ptr = customMem.customAlloc(customMem.opaque, size);
+        void* const ptr = __unsafe_forge_bidi_indexable(void*, customMem.customAlloc(customMem.opaque, size), size);
 
         if (ptr == NULL) {
             return NULL;
@@ -46,7 +57,7 @@ MEM_STATIC void* ZSTD_customCalloc(size_t size, ZSTD_customMem customMem)
     return ZSTD_calloc(1, size);
 }
 
-MEM_STATIC void ZSTD_customFree(void* ptr, ZSTD_customMem customMem)
+ZSTD_SAFEC_TRUSTED MEM_STATIC void ZSTD_customFree(void* ZSTD_NULLABLE ptr, ZSTD_customMem customMem)
 {
     if (ptr!=NULL) {
         if (customMem.customFree)

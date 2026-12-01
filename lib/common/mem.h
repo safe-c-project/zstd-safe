@@ -81,36 +81,36 @@ MEM_STATIC unsigned MEM_64bits(void);
 MEM_STATIC unsigned MEM_isLittleEndian(void);
 
 /*=== Native unaligned read/write ===*/
-MEM_STATIC U16 MEM_read16(const void* memPtr);
-MEM_STATIC U32 MEM_read32(const void* memPtr);
-MEM_STATIC U64 MEM_read64(const void* memPtr);
-MEM_STATIC size_t MEM_readST(const void* memPtr);
+MEM_STATIC U16 MEM_read16(const void* __sized_by(2) memPtr);
+MEM_STATIC U32 MEM_read32(const void* __sized_by(4) memPtr);
+MEM_STATIC U64 MEM_read64(const void* __sized_by(8) memPtr);
+MEM_STATIC size_t MEM_readST(const void* __sized_by(sizeof(size_t)) memPtr);
 
-MEM_STATIC void MEM_write16(void* memPtr, U16 value);
-MEM_STATIC void MEM_write32(void* memPtr, U32 value);
-MEM_STATIC void MEM_write64(void* memPtr, U64 value);
+MEM_STATIC void MEM_write16(void* __sized_by(2) memPtr, U16 value);
+MEM_STATIC void MEM_write32(void* __sized_by(4) memPtr, U32 value);
+MEM_STATIC void MEM_write64(void* __sized_by(8) memPtr, U64 value);
 
 /*=== Little endian unaligned read/write ===*/
-MEM_STATIC U16 MEM_readLE16(const void* memPtr);
-MEM_STATIC U32 MEM_readLE24(const void* memPtr);
-MEM_STATIC U32 MEM_readLE32(const void* memPtr);
-MEM_STATIC U64 MEM_readLE64(const void* memPtr);
-MEM_STATIC size_t MEM_readLEST(const void* memPtr);
+MEM_STATIC U16 MEM_readLE16(const void* __sized_by(2) memPtr);
+MEM_STATIC U32 MEM_readLE24(const void* __sized_by(3) memPtr);
+MEM_STATIC U32 MEM_readLE32(const void* __sized_by(4) memPtr);
+MEM_STATIC U64 MEM_readLE64(const void* __sized_by(8) memPtr);
+MEM_STATIC size_t MEM_readLEST(const void* __sized_by(sizeof(size_t)) memPtr);
 
-MEM_STATIC void MEM_writeLE16(void* memPtr, U16 val);
-MEM_STATIC void MEM_writeLE24(void* memPtr, U32 val);
-MEM_STATIC void MEM_writeLE32(void* memPtr, U32 val32);
-MEM_STATIC void MEM_writeLE64(void* memPtr, U64 val64);
-MEM_STATIC void MEM_writeLEST(void* memPtr, size_t val);
+MEM_STATIC void MEM_writeLE16(void* __sized_by(2) memPtr, U16 val);
+MEM_STATIC void MEM_writeLE24(void* __sized_by(3) memPtr, U32 val);
+MEM_STATIC void MEM_writeLE32(void* __sized_by(4) memPtr, U32 val32);
+MEM_STATIC void MEM_writeLE64(void* __sized_by(8) memPtr, U64 val64);
+MEM_STATIC void MEM_writeLEST(void* __sized_by(sizeof(size_t)) memPtr, size_t val);
 
 /*=== Big endian unaligned read/write ===*/
-MEM_STATIC U32 MEM_readBE32(const void* memPtr);
-MEM_STATIC U64 MEM_readBE64(const void* memPtr);
-MEM_STATIC size_t MEM_readBEST(const void* memPtr);
+MEM_STATIC U32 MEM_readBE32(const void* __sized_by(4) memPtr);
+MEM_STATIC U64 MEM_readBE64(const void* __sized_by(8) memPtr);
+MEM_STATIC size_t MEM_readBEST(const void* __sized_by(sizeof(size_t)) memPtr);
 
-MEM_STATIC void MEM_writeBE32(void* memPtr, U32 val32);
-MEM_STATIC void MEM_writeBE64(void* memPtr, U64 val64);
-MEM_STATIC void MEM_writeBEST(void* memPtr, size_t val);
+MEM_STATIC void MEM_writeBE32(void* __sized_by(4) memPtr, U32 val32);
+MEM_STATIC void MEM_writeBE64(void* __sized_by(8) memPtr, U64 val64);
+MEM_STATIC void MEM_writeBEST(void* __sized_by(sizeof(size_t)) memPtr, size_t val);
 
 /*=== Byteswap ===*/
 MEM_STATIC U32 MEM_swap32(U32 in);
@@ -129,7 +129,7 @@ MEM_STATIC size_t MEM_swapST(size_t in);
  * Default  : method 1 if supported, else method 0
  */
 #ifndef MEM_FORCE_MEMORY_ACCESS   /* can be defined externally, on command line for example */
-#  ifdef __GNUC__
+#  if defined(__GNUC__) && !defined(__SAFE_C__) /* Safe C: method 0, a checked memcpy */
 #    define MEM_FORCE_MEMORY_ACCESS 1
 #  endif
 #endif
@@ -163,14 +163,14 @@ MEM_STATIC unsigned MEM_isLittleEndian(void)
 
 /* violates C standard, by lying on structure alignment.
 Only use if no other choice to achieve best performance on target platform */
-MEM_STATIC U16 MEM_read16(const void* memPtr) { return *(const U16*) memPtr; }
-MEM_STATIC U32 MEM_read32(const void* memPtr) { return *(const U32*) memPtr; }
-MEM_STATIC U64 MEM_read64(const void* memPtr) { return *(const U64*) memPtr; }
-MEM_STATIC size_t MEM_readST(const void* memPtr) { return *(const size_t*) memPtr; }
+MEM_STATIC U16 MEM_read16(const void* __sized_by(2) memPtr) { return *(const U16*) memPtr; }
+MEM_STATIC U32 MEM_read32(const void* __sized_by(4) memPtr) { return *(const U32*) memPtr; }
+MEM_STATIC U64 MEM_read64(const void* __sized_by(8) memPtr) { return *(const U64*) memPtr; }
+MEM_STATIC size_t MEM_readST(const void* __sized_by(sizeof(size_t)) memPtr) { return *(const size_t*) memPtr; }
 
-MEM_STATIC void MEM_write16(void* memPtr, U16 value) { *(U16*)memPtr = value; }
-MEM_STATIC void MEM_write32(void* memPtr, U32 value) { *(U32*)memPtr = value; }
-MEM_STATIC void MEM_write64(void* memPtr, U64 value) { *(U64*)memPtr = value; }
+MEM_STATIC void MEM_write16(void* __sized_by(2) memPtr, U16 value) { *(U16*)memPtr = value; }
+MEM_STATIC void MEM_write32(void* __sized_by(4) memPtr, U32 value) { *(U32*)memPtr = value; }
+MEM_STATIC void MEM_write64(void* __sized_by(8) memPtr, U64 value) { *(U64*)memPtr = value; }
 
 #elif defined(MEM_FORCE_MEMORY_ACCESS) && (MEM_FORCE_MEMORY_ACCESS==1)
 
@@ -179,53 +179,60 @@ typedef __attribute__((aligned(1))) U32 unalign32;
 typedef __attribute__((aligned(1))) U64 unalign64;
 typedef __attribute__((aligned(1))) size_t unalignArch;
 
-MEM_STATIC U16 MEM_read16(const void* ptr) { return *(const unalign16*)ptr; }
-MEM_STATIC U32 MEM_read32(const void* ptr) { return *(const unalign32*)ptr; }
-MEM_STATIC U64 MEM_read64(const void* ptr) { return *(const unalign64*)ptr; }
-MEM_STATIC size_t MEM_readST(const void* ptr) { return *(const unalignArch*)ptr; }
+MEM_STATIC U16 MEM_read16(const void* __sized_by(2) ptr) { return *(const unalign16*)ptr; }
+MEM_STATIC U32 MEM_read32(const void* __sized_by(4) ptr) { return *(const unalign32*)ptr; }
+MEM_STATIC U64 MEM_read64(const void* __sized_by(8) ptr) { return *(const unalign64*)ptr; }
+MEM_STATIC size_t MEM_readST(const void* __sized_by(sizeof(size_t)) ptr) { return *(const unalignArch*)ptr; }
 
-MEM_STATIC void MEM_write16(void* memPtr, U16 value) { *(unalign16*)memPtr = value; }
-MEM_STATIC void MEM_write32(void* memPtr, U32 value) { *(unalign32*)memPtr = value; }
-MEM_STATIC void MEM_write64(void* memPtr, U64 value) { *(unalign64*)memPtr = value; }
+MEM_STATIC void MEM_write16(void* __sized_by(2) memPtr, U16 value) { *(unalign16*)memPtr = value; }
+MEM_STATIC void MEM_write32(void* __sized_by(4) memPtr, U32 value) { *(unalign32*)memPtr = value; }
+MEM_STATIC void MEM_write64(void* __sized_by(8) memPtr, U64 value) { *(unalign64*)memPtr = value; }
 
 #else
 
 /* default method, safe and standard.
    can sometimes prove slower */
 
-MEM_STATIC U16 MEM_read16(const void* memPtr)
+#if defined(__SAFE_C__)
+/* Safe C checks a memcpy for overlap at run time; these copy into or out of a local */
+#  define MEM_copyFixed ZSTD_memmove
+#else
+#  define MEM_copyFixed ZSTD_memcpy
+#endif
+
+MEM_STATIC U16 MEM_read16(const void* __sized_by(2) memPtr)
 {
-    U16 val; ZSTD_memcpy(&val, memPtr, sizeof(val)); return val;
+    U16 val; MEM_copyFixed(&val, memPtr, sizeof(val)); return val;
 }
 
-MEM_STATIC U32 MEM_read32(const void* memPtr)
+MEM_STATIC U32 MEM_read32(const void* __sized_by(4) memPtr)
 {
-    U32 val; ZSTD_memcpy(&val, memPtr, sizeof(val)); return val;
+    U32 val; MEM_copyFixed(&val, memPtr, sizeof(val)); return val;
 }
 
-MEM_STATIC U64 MEM_read64(const void* memPtr)
+MEM_STATIC U64 MEM_read64(const void* __sized_by(8) memPtr)
 {
-    U64 val; ZSTD_memcpy(&val, memPtr, sizeof(val)); return val;
+    U64 val; MEM_copyFixed(&val, memPtr, sizeof(val)); return val;
 }
 
-MEM_STATIC size_t MEM_readST(const void* memPtr)
+MEM_STATIC size_t MEM_readST(const void* __sized_by(sizeof(size_t)) memPtr)
 {
-    size_t val; ZSTD_memcpy(&val, memPtr, sizeof(val)); return val;
+    size_t val; MEM_copyFixed(&val, memPtr, sizeof(val)); return val;
 }
 
-MEM_STATIC void MEM_write16(void* memPtr, U16 value)
+MEM_STATIC void MEM_write16(void* __sized_by(2) memPtr, U16 value)
 {
-    ZSTD_memcpy(memPtr, &value, sizeof(value));
+    MEM_copyFixed(memPtr, &value, sizeof(value));
 }
 
-MEM_STATIC void MEM_write32(void* memPtr, U32 value)
+MEM_STATIC void MEM_write32(void* __sized_by(4) memPtr, U32 value)
 {
-    ZSTD_memcpy(memPtr, &value, sizeof(value));
+    MEM_copyFixed(memPtr, &value, sizeof(value));
 }
 
-MEM_STATIC void MEM_write64(void* memPtr, U64 value)
+MEM_STATIC void MEM_write64(void* __sized_by(8) memPtr, U64 value)
 {
-    ZSTD_memcpy(memPtr, &value, sizeof(value));
+    MEM_copyFixed(memPtr, &value, sizeof(value));
 }
 
 #endif /* MEM_FORCE_MEMORY_ACCESS */
@@ -286,39 +293,40 @@ MEM_STATIC size_t MEM_swapST(size_t in)
 
 /*=== Little endian r/w ===*/
 
-MEM_STATIC U16 MEM_readLE16(const void* memPtr)
+MEM_STATIC U16 MEM_readLE16(const void* __sized_by(2) memPtr)
 {
     if (MEM_isLittleEndian())
         return MEM_read16(memPtr);
     else {
-        const BYTE* p = (const BYTE*)memPtr;
-        return (U16)(p[0] + (p[1]<<8));
+        U16 const v = MEM_read16(memPtr);
+        return (U16)((v >> 8) | (v << 8));
     }
 }
 
-MEM_STATIC void MEM_writeLE16(void* memPtr, U16 val)
+MEM_STATIC void MEM_writeLE16(void* __sized_by(2) memPtr, U16 val)
 {
     if (MEM_isLittleEndian()) {
         MEM_write16(memPtr, val);
     } else {
-        BYTE* p = (BYTE*)memPtr;
-        p[0] = (BYTE)val;
-        p[1] = (BYTE)(val>>8);
+        MEM_write16(memPtr, (U16)((val >> 8) | (val << 8)));
     }
 }
 
-MEM_STATIC U32 MEM_readLE24(const void* memPtr)
+MEM_STATIC U32 MEM_readLE24(const void* __sized_by(3) memPtr)
 {
-    return (U32)MEM_readLE16(memPtr) + ((U32)(((const BYTE*)memPtr)[2]) << 16);
+    BYTE b[3];
+    ZSTD_memcpy(b, memPtr, 3);
+    return (U32)b[0] + ((U32)b[1] << 8) + ((U32)b[2] << 16);
 }
 
-MEM_STATIC void MEM_writeLE24(void* memPtr, U32 val)
+MEM_STATIC void MEM_writeLE24(void* __sized_by(3) memPtr, U32 val)
 {
-    MEM_writeLE16(memPtr, (U16)val);
-    ((BYTE*)memPtr)[2] = (BYTE)(val>>16);
+    BYTE b[3];
+    b[0] = (BYTE)val; b[1] = (BYTE)(val >> 8); b[2] = (BYTE)(val >> 16);
+    ZSTD_memcpy(memPtr, b, 3);
 }
 
-MEM_STATIC U32 MEM_readLE32(const void* memPtr)
+MEM_STATIC U32 MEM_readLE32(const void* __sized_by(4) memPtr)
 {
     if (MEM_isLittleEndian())
         return MEM_read32(memPtr);
@@ -326,7 +334,7 @@ MEM_STATIC U32 MEM_readLE32(const void* memPtr)
         return MEM_swap32(MEM_read32(memPtr));
 }
 
-MEM_STATIC void MEM_writeLE32(void* memPtr, U32 val32)
+MEM_STATIC void MEM_writeLE32(void* __sized_by(4) memPtr, U32 val32)
 {
     if (MEM_isLittleEndian())
         MEM_write32(memPtr, val32);
@@ -334,7 +342,7 @@ MEM_STATIC void MEM_writeLE32(void* memPtr, U32 val32)
         MEM_write32(memPtr, MEM_swap32(val32));
 }
 
-MEM_STATIC U64 MEM_readLE64(const void* memPtr)
+MEM_STATIC U64 MEM_readLE64(const void* __sized_by(8) memPtr)
 {
     if (MEM_isLittleEndian())
         return MEM_read64(memPtr);
@@ -342,7 +350,7 @@ MEM_STATIC U64 MEM_readLE64(const void* memPtr)
         return MEM_swap64(MEM_read64(memPtr));
 }
 
-MEM_STATIC void MEM_writeLE64(void* memPtr, U64 val64)
+MEM_STATIC void MEM_writeLE64(void* __sized_by(8) memPtr, U64 val64)
 {
     if (MEM_isLittleEndian())
         MEM_write64(memPtr, val64);
@@ -350,7 +358,7 @@ MEM_STATIC void MEM_writeLE64(void* memPtr, U64 val64)
         MEM_write64(memPtr, MEM_swap64(val64));
 }
 
-MEM_STATIC size_t MEM_readLEST(const void* memPtr)
+MEM_STATIC size_t MEM_readLEST(const void* __sized_by(sizeof(size_t)) memPtr)
 {
     if (MEM_32bits())
         return (size_t)MEM_readLE32(memPtr);
@@ -358,7 +366,7 @@ MEM_STATIC size_t MEM_readLEST(const void* memPtr)
         return (size_t)MEM_readLE64(memPtr);
 }
 
-MEM_STATIC void MEM_writeLEST(void* memPtr, size_t val)
+MEM_STATIC void MEM_writeLEST(void* __sized_by(sizeof(size_t)) memPtr, size_t val)
 {
     if (MEM_32bits())
         MEM_writeLE32(memPtr, (U32)val);
@@ -368,7 +376,7 @@ MEM_STATIC void MEM_writeLEST(void* memPtr, size_t val)
 
 /*=== Big endian r/w ===*/
 
-MEM_STATIC U32 MEM_readBE32(const void* memPtr)
+MEM_STATIC U32 MEM_readBE32(const void* __sized_by(4) memPtr)
 {
     if (MEM_isLittleEndian())
         return MEM_swap32(MEM_read32(memPtr));
@@ -376,7 +384,7 @@ MEM_STATIC U32 MEM_readBE32(const void* memPtr)
         return MEM_read32(memPtr);
 }
 
-MEM_STATIC void MEM_writeBE32(void* memPtr, U32 val32)
+MEM_STATIC void MEM_writeBE32(void* __sized_by(4) memPtr, U32 val32)
 {
     if (MEM_isLittleEndian())
         MEM_write32(memPtr, MEM_swap32(val32));
@@ -384,7 +392,7 @@ MEM_STATIC void MEM_writeBE32(void* memPtr, U32 val32)
         MEM_write32(memPtr, val32);
 }
 
-MEM_STATIC U64 MEM_readBE64(const void* memPtr)
+MEM_STATIC U64 MEM_readBE64(const void* __sized_by(8) memPtr)
 {
     if (MEM_isLittleEndian())
         return MEM_swap64(MEM_read64(memPtr));
@@ -392,7 +400,7 @@ MEM_STATIC U64 MEM_readBE64(const void* memPtr)
         return MEM_read64(memPtr);
 }
 
-MEM_STATIC void MEM_writeBE64(void* memPtr, U64 val64)
+MEM_STATIC void MEM_writeBE64(void* __sized_by(8) memPtr, U64 val64)
 {
     if (MEM_isLittleEndian())
         MEM_write64(memPtr, MEM_swap64(val64));
@@ -400,7 +408,7 @@ MEM_STATIC void MEM_writeBE64(void* memPtr, U64 val64)
         MEM_write64(memPtr, val64);
 }
 
-MEM_STATIC size_t MEM_readBEST(const void* memPtr)
+MEM_STATIC size_t MEM_readBEST(const void* __sized_by(sizeof(size_t)) memPtr)
 {
     if (MEM_32bits())
         return (size_t)MEM_readBE32(memPtr);
@@ -408,7 +416,7 @@ MEM_STATIC size_t MEM_readBEST(const void* memPtr)
         return (size_t)MEM_readBE64(memPtr);
 }
 
-MEM_STATIC void MEM_writeBEST(void* memPtr, size_t val)
+MEM_STATIC void MEM_writeBEST(void* __sized_by(sizeof(size_t)) memPtr, size_t val)
 {
     if (MEM_32bits())
         MEM_writeBE32(memPtr, (U32)val);
@@ -418,5 +426,30 @@ MEM_STATIC void MEM_writeBEST(void* memPtr, size_t val)
 
 /* code only tested on 32 and 64 bits systems */
 MEM_STATIC void MEM_check(void) { DEBUG_STATIC_ASSERT((sizeof(size_t)==4) || (sizeof(size_t)==8)); }
+
+/* MEM_bytes(), MEM_cbytes() : zstd passes byte buffers as `void*` with a size. These
+ * give one its byte type and its bounds, once, where it comes in. Trusted (Safe C):
+ * a `void*` could point at memory that holds pointers, and the API says these hold
+ * bytes. A null pointer, allowed with size 0, becomes an empty buffer that no access
+ * can reach, so callers need no null test. Other compilers: a cast. */
+#if defined(__SAFE_C__)
+ZSTD_SAFEC_TRUSTED MEM_STATIC BYTE* __counted_by(size)
+MEM_bytes(void* _Nullable __sized_by_or_null(size) p, size_t size)
+{
+    static _Thread_local BYTE MEM_noBytes[1];
+    if (p == NULL) return __unsafe_forge_bidi_indexable(BYTE*, MEM_noBytes, 0);
+    return __unsafe_forge_bidi_indexable(BYTE*, p, size);
+}
+ZSTD_SAFEC_TRUSTED MEM_STATIC const BYTE* __counted_by(size)
+MEM_cbytes(const void* _Nullable __sized_by_or_null(size) p, size_t size)
+{
+    static const BYTE MEM_noBytes[1] = { 0 };
+    if (p == NULL) return __unsafe_forge_bidi_indexable(const BYTE*, MEM_noBytes, 0);
+    return __unsafe_forge_bidi_indexable(const BYTE*, p, size);
+}
+#else
+#  define MEM_bytes(p, size) ((BYTE*)(p))
+#  define MEM_cbytes(p, size) ((const BYTE*)(p))
+#endif
 
 #endif /* MEM_H_MODULE */

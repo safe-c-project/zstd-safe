@@ -14,6 +14,19 @@
 #include <stddef.h>
 
 #include "portability_macros.h"
+#include "safec.h"  /* Safe C annotations; nothing for other compilers */
+
+/* Safe C: ZSTD_SAFEC_KERNEL marks a small audited kernel, compiled without run-time
+ * checks; a comment at each one names the check before the call that keeps every
+ * access in bounds (PORT.md lists them). ZSTD_SAFEC_TRUSTED marks a function whose
+ * body Safe C does not check (a conversion it cannot see). Nothing elsewhere. */
+#if defined(__SAFE_C__)
+#  define ZSTD_SAFEC_KERNEL __unsafe _No_bounds_checks
+#  define ZSTD_SAFEC_TRUSTED __unsafe _Trusted
+#else
+#  define ZSTD_SAFEC_KERNEL
+#  define ZSTD_SAFEC_TRUSTED
+#endif
 
 /*-*******************************************************
 *  Compiler specifics
@@ -350,7 +363,10 @@ MEM_STATIC int ZSTD_isPower2(size_t u) {
  * We add this attribute to functions that rely on pointer overflow.
  */
 #ifndef ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
-#  if __has_attribute(no_sanitize)
+#  if defined(__SAFE_C__)
+     /* Safe C code makes no out-of-bounds pointers: the wrapped helpers below are not compiled */
+#    define ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
+#  elif __has_attribute(no_sanitize)
 #    if !defined(__clang__) && defined(__GNUC__) && __GNUC__ < 8
        /* gcc < 8 only has signed-integer-overlow which triggers on pointer overflow */
 #      define ZSTD_ALLOW_POINTER_OVERFLOW_ATTR __attribute__((no_sanitize("signed-integer-overflow")))
@@ -363,6 +379,7 @@ MEM_STATIC int ZSTD_isPower2(size_t u) {
 #  endif
 #endif
 
+#if !defined(__SAFE_C__) /* they make pointers outside any object; Safe C code uses offsets */
 /**
  * Helper function to perform a wrapped pointer difference without triggering
  * UBSAN.
@@ -412,6 +429,7 @@ void* ZSTD_maybeNullPtrAdd(void* ptr, ptrdiff_t add)
 {
     return add > 0 ? (char*)ptr + add : ptr;
 }
+#endif /* !__SAFE_C__ */
 
 /* Issue #3240 reports an ASAN failure on an llvm-mingw build. Out of an
  * abundance of caution, disable our custom poisoning on mingw. */

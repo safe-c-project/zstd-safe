@@ -56,12 +56,12 @@ typedef size_t BitContainerType;
 typedef struct {
     BitContainerType bitContainer;
     unsigned bitPos;
-    char*  startPtr;
-    char*  ptr;
-    char*  endPtr;
+    char* __bidi_indexable startPtr;
+    char* __bidi_indexable ptr;
+    char* __bidi_indexable endPtr;
 } BIT_CStream_t;
 
-MEM_STATIC size_t BIT_initCStream(BIT_CStream_t* bitC, void* dstBuffer, size_t dstCapacity);
+MEM_STATIC size_t BIT_initCStream(BIT_CStream_t* bitC, void* __sized_by(dstCapacity) dstBuffer, size_t dstCapacity);
 MEM_STATIC void   BIT_addBits(BIT_CStream_t* bitC, BitContainerType value, unsigned nbBits);
 MEM_STATIC void   BIT_flushBits(BIT_CStream_t* bitC);
 MEM_STATIC size_t BIT_closeCStream(BIT_CStream_t* bitC);
@@ -90,9 +90,9 @@ MEM_STATIC size_t BIT_closeCStream(BIT_CStream_t* bitC);
 typedef struct {
     BitContainerType bitContainer;
     unsigned bitsConsumed;
-    const char* ptr;
-    const char* start;
-    const char* limitPtr;
+    const char* __bidi_indexable ptr;       /* bounds: the whole bitstream (Safe C) */
+    const char* __bidi_indexable start;
+    const char* __bidi_indexable limitPtr;
 } BIT_DStream_t;
 
 typedef enum { BIT_DStream_unfinished = 0,  /* fully refilled */
@@ -101,7 +101,7 @@ typedef enum { BIT_DStream_unfinished = 0,  /* fully refilled */
                BIT_DStream_overflow = 3     /* user requested more bits than present in bitstream */
     } BIT_DStream_status;  /* result of BIT_reloadDStream() */
 
-MEM_STATIC size_t   BIT_initDStream(BIT_DStream_t* bitD, const void* srcBuffer, size_t srcSize);
+MEM_STATIC size_t   BIT_initDStream(BIT_DStream_t* bitD, const void* __sized_by(srcSize) srcBuffer, size_t srcSize);
 FORCE_INLINE_TEMPLATE BitContainerType BIT_readBits(BIT_DStream_t* bitD, unsigned nbBits);
 FORCE_INLINE_TEMPLATE BIT_DStream_status BIT_reloadDStream(BIT_DStream_t* bitD);
 MEM_STATIC unsigned BIT_endOfDStream(const BIT_DStream_t* bitD);
@@ -148,14 +148,15 @@ static const unsigned BIT_mask[] = {
  *  @return : 0 if success,
  *            otherwise an error code (can be tested using ERR_isError()) */
 MEM_STATIC size_t BIT_initCStream(BIT_CStream_t* bitC,
-                                  void* startPtr, size_t dstCapacity)
+                                  void* __sized_by(dstCapacity) startPtr, size_t dstCapacity)
 {
     bitC->bitContainer = 0;
     bitC->bitPos = 0;
-    bitC->startPtr = (char*)startPtr;
+    bitC->startPtr = (char*)MEM_bytes(startPtr, dstCapacity);
     bitC->ptr = bitC->startPtr;
-    bitC->endPtr = bitC->startPtr + dstCapacity - sizeof(bitC->bitContainer);
+    bitC->endPtr = bitC->startPtr;
     if (dstCapacity <= sizeof(bitC->bitContainer)) return ERROR(dstSize_tooSmall);
+    bitC->endPtr = bitC->startPtr + dstCapacity - sizeof(bitC->bitContainer);
     return 0;
 }
 
@@ -251,17 +252,18 @@ MEM_STATIC size_t BIT_closeCStream(BIT_CStream_t* bitC)
  * `srcSize` must be the *exact* size of the bitStream, in bytes.
  * @return : size of stream (== srcSize), or an errorCode if a problem is detected
  */
-MEM_STATIC size_t BIT_initDStream(BIT_DStream_t* bitD, const void* srcBuffer, size_t srcSize)
+MEM_STATIC size_t BIT_initDStream(BIT_DStream_t* bitD, const void* __sized_by(srcSize) srcBuffer, size_t srcSize)
 {
+    const BYTE* const src = MEM_cbytes(srcBuffer, srcSize);
     if (srcSize < 1) { ZSTD_memset(bitD, 0, sizeof(*bitD)); return ERROR(srcSize_wrong); }
 
-    bitD->start = (const char*)srcBuffer;
+    bitD->start = (const char*)src;
     bitD->limitPtr = bitD->start + sizeof(bitD->bitContainer);
 
     if (srcSize >=  sizeof(bitD->bitContainer)) {  /* normal case */
-        bitD->ptr   = (const char*)srcBuffer + srcSize - sizeof(bitD->bitContainer);
+        bitD->ptr   = (const char*)src + srcSize - sizeof(bitD->bitContainer);
         bitD->bitContainer = MEM_readLEST(bitD->ptr);
-        { BYTE const lastByte = ((const BYTE*)srcBuffer)[srcSize-1];
+        { BYTE const lastByte = src[srcSize-1];
           bitD->bitsConsumed = lastByte ? 8 - ZSTD_highbit32(lastByte) : 0;  /* ensures bitsConsumed is always set */
           if (lastByte == 0) return ERROR(GENERIC); /* endMark not present */ }
     } else {
@@ -269,27 +271,27 @@ MEM_STATIC size_t BIT_initDStream(BIT_DStream_t* bitD, const void* srcBuffer, si
         bitD->bitContainer = *(const BYTE*)(bitD->start);
         switch(srcSize)
         {
-        case 7: bitD->bitContainer += (BitContainerType)(((const BYTE*)(srcBuffer))[6]) << (sizeof(bitD->bitContainer)*8 - 16);
+        case 7: bitD->bitContainer += (BitContainerType)(src[6]) << (sizeof(bitD->bitContainer)*8 - 16);
                 ZSTD_FALLTHROUGH;
 
-        case 6: bitD->bitContainer += (BitContainerType)(((const BYTE*)(srcBuffer))[5]) << (sizeof(bitD->bitContainer)*8 - 24);
+        case 6: bitD->bitContainer += (BitContainerType)(src[5]) << (sizeof(bitD->bitContainer)*8 - 24);
                 ZSTD_FALLTHROUGH;
 
-        case 5: bitD->bitContainer += (BitContainerType)(((const BYTE*)(srcBuffer))[4]) << (sizeof(bitD->bitContainer)*8 - 32);
+        case 5: bitD->bitContainer += (BitContainerType)(src[4]) << (sizeof(bitD->bitContainer)*8 - 32);
                 ZSTD_FALLTHROUGH;
 
-        case 4: bitD->bitContainer += (BitContainerType)(((const BYTE*)(srcBuffer))[3]) << 24;
+        case 4: bitD->bitContainer += (BitContainerType)(src[3]) << 24;
                 ZSTD_FALLTHROUGH;
 
-        case 3: bitD->bitContainer += (BitContainerType)(((const BYTE*)(srcBuffer))[2]) << 16;
+        case 3: bitD->bitContainer += (BitContainerType)(src[2]) << 16;
                 ZSTD_FALLTHROUGH;
 
-        case 2: bitD->bitContainer += (BitContainerType)(((const BYTE*)(srcBuffer))[1]) <<  8;
+        case 2: bitD->bitContainer += (BitContainerType)(src[1]) <<  8;
                 ZSTD_FALLTHROUGH;
 
         default: break;
         }
-        {   BYTE const lastByte = ((const BYTE*)srcBuffer)[srcSize-1];
+        {   BYTE const lastByte = src[srcSize-1];
             bitD->bitsConsumed = lastByte ? 8 - ZSTD_highbit32(lastByte) : 0;
             if (lastByte == 0) return ERROR(corruption_detected);  /* endMark not present */
         }

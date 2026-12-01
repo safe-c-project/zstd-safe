@@ -18,7 +18,7 @@
 #include "threading.h"
 
 /* create fake symbol to avoid empty translation unit warning */
-int g_ZSTD_threading_useless_symbol;
+const int g_ZSTD_threading_useless_symbol = 0;
 
 #if defined(ZSTD_MULTITHREAD) && defined(_WIN32)
 

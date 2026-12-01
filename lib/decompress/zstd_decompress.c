@@ -193,7 +193,7 @@ static size_t ZSTD_DDictHashSet_expand(ZSTD_DDictHashSet* hashSet, ZSTD_customMe
     hashSet->ddictPtrTableSize = newTableSize;
     hashSet->ddictPtrCount = 0;
     for (i = 0; i < oldTableSize; ++i) {
-        const ZSTD_DDict* const old = oldTable[i];
+        const ZSTD_DDict* __single const old = oldTable[i];
         if (old != NULL) {
             FORWARD_IF_ERROR(ZSTD_DDictHashSet_emplaceDDict(hashSet, old), "");
         }
@@ -307,6 +307,11 @@ static void ZSTD_initDCtx_internal(ZSTD_DCtx* dctx, ZSTD_customMem customMem)
     dctx->ddict       = NULL;
     dctx->ddictLocal  = NULL;
     dctx->dictEnd     = ZSTD_NO_HISTORY;
+#if defined(__SAFE_C__)   /* Safe C traps on reading a pointer field never set */
+    dctx->previousDstEnd = ZSTD_NO_HISTORY;
+    dctx->prefixStart = ZSTD_NO_HISTORY;
+    dctx->virtualStart = ZSTD_NO_HISTORY;
+#endif
     dctx->ddictIsCold = 0;
     dctx->dictUses = ZSTD_dont_use;
     dctx->inBuff      = NULL;
@@ -431,7 +436,7 @@ size_t ZSTD_freeDCtx(ZSTD_DCtx* ZSTD_NULLABLE dctx)
  */
 static size_t ZSTD_DCtx_getFrameDDict(const ZSTD_DCtx* dctx, U32 dictID,
                                     const ZSTD_DDict* ZSTD_NULLABLE* ddict) {
-    const ZSTD_DDict* ZSTD_NULLABLE frameDDict;
+    const ZSTD_DDict* __single ZSTD_NULLABLE frameDDict;
     const ZSTD_DDictHashSet* const ddictSet = dctx->ddictSet;
     assert(dctx->refMultipleDDicts && dctx->ddictSet);
     assert(dctx->ddictLocal == NULL && dctx->ddict == NULL);
@@ -1161,7 +1166,7 @@ size_t ZSTD_decompressMultiFrame(ZSTD_DCtx* dctx,
                            && dict == NULL && ddict == NULL));
 
     while (srcSize >= ZSTD_startingInputLength(dctx->format)) {
-        const ZSTD_DDict* ZSTD_NULLABLE frameDDict = ddict;
+        const ZSTD_DDict* __single ZSTD_NULLABLE frameDDict = ddict;
 
 #if defined(ZSTD_LEGACY_SUPPORT) && (ZSTD_LEGACY_SUPPORT >= 1)
         if (dctx->format == ZSTD_f_zstd1 && ZSTD_isLegacy(src, srcSize)) {
@@ -2230,7 +2235,7 @@ static size_t ZSTD_decompressContinueStream(
 
 size_t ZSTD_decompressStream(ZSTD_DStream* zds, ZSTD_outBuffer* output, ZSTD_inBuffer* input)
 {
-    const ZSTD_DDict* ZSTD_NULLABLE frameDDict = NULL;
+    const ZSTD_DDict* __single ZSTD_NULLABLE frameDDict = NULL;
     int const useDDictSet = zds->refMultipleDDicts && zds->ddictSet != NULL;
     const char* const src = (const char*)MEM_cbytes(input->src, input->size);
     const char* const istart = input->pos != 0 ? src + input->pos : src;

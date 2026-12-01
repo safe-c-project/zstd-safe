@@ -1943,7 +1943,7 @@ ZSTDLIB_STATIC_API const ZSTD_DDict* ZSTD_NULLABLE ZSTD_initStaticDDict(
  */
 typedef void* (*ZSTD_allocFunction) (void* ZSTD_NULLABLE ZSTD_SIZED_OR_NULL(size) opaque, size_t size);
 typedef void  (*ZSTD_freeFunction) (void* opaque, void* address);
-typedef struct { ZSTD_allocFunction customAlloc; ZSTD_freeFunction customFree; void* opaque; } ZSTD_customMem;
+typedef struct { ZSTD_allocFunction ZSTD_NULLABLE customAlloc; ZSTD_freeFunction ZSTD_NULLABLE customFree; void* ZSTD_NULLABLE opaque; } ZSTD_customMem;
 #if defined(__clang__) && __clang_major__ >= 5
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wzero-as-null-pointer-constant"

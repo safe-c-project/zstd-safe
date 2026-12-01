@@ -216,8 +216,8 @@ struct ZSTD_DCtx_s
     size_t oversizedDuration;
 
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
-    BYTE const* __bidi_indexable dictContentBeginForFuzzing;
-    BYTE const* __bidi_indexable dictContentEndForFuzzing;
+    BYTE const* ZSTD_NULLABLE __bidi_indexable dictContentBeginForFuzzing;
+    BYTE const* ZSTD_NULLABLE __bidi_indexable dictContentEndForFuzzing;
 #endif
 
     /* Tracing */

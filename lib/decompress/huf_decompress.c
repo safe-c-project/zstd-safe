@@ -115,7 +115,7 @@ typedef size_t (*HUF_DecompressUsingDTableFn)(void *__sized_by(dstSize) dst, siz
         return fn##_body(dst, dstSize, cSrc, cSrcSize, DTable);             \
     }                                                                       \
                                                                             \
-    static size_t fn(void* __sized_by(dstSize) dst, size_t dstSize, void const* cSrc,           \
+    static size_t fn(void* __sized_by(dstSize) dst, size_t dstSize, void const* __sized_by(cSrcSize) cSrc, \
                      size_t cSrcSize, HUF_DTable const* __counted_by(HUF_DTABLE_CAPACITY) DTable, int flags)  \
     {                                                                       \
         if (ZSTD_USE_BMI2(flags & HUF_flags_bmi2)) {                        \
@@ -128,7 +128,7 @@ typedef size_t (*HUF_DecompressUsingDTableFn)(void *__sized_by(dstSize) dst, siz
 #else
 
 #define HUF_DGEN(fn)                                                        \
-    static size_t fn(void* __sized_by(dstSize) dst, size_t dstSize, void const* cSrc,           \
+    static size_t fn(void* __sized_by(dstSize) dst, size_t dstSize, void const* __sized_by(cSrcSize) cSrc, \
                      size_t cSrcSize, HUF_DTable const* __counted_by(HUF_DTABLE_CAPACITY) DTable, int flags)  \
     {                                                                       \
         (void)flags;                                                        \
@@ -281,7 +281,7 @@ static size_t HUF_DecompressFastArgs_init(HUF_DecompressFastArgs* args, void* __
     return 1;
 }
 
-static size_t HUF_initRemainingDStream(BIT_DStream_t* bit, HUF_DecompressFastArgs const* args, int stream, BYTE* segmentEnd)
+static size_t HUF_initRemainingDStream(BIT_DStream_t* bit, HUF_DecompressFastArgs const* args, int stream, BYTE* __bidi_indexable segmentEnd)
 {
     /* Validate that we haven't overwritten. */
     if (args->op[stream] > segmentEnd)
@@ -299,9 +299,14 @@ static size_t HUF_initRemainingDStream(BIT_DStream_t* bit, HUF_DecompressFastArg
     assert(sizeof(size_t) == 8);
     bit->bitContainer = MEM_readLEST(args->ip[stream]);
     bit->bitsConsumed = ZSTD_countTrailingZeros64(args->bits[stream]);
-    bit->start = (const char*)args->ilowest;
-    bit->limitPtr = bit->start + sizeof(size_t);
-    bit->ptr = (const char*)args->ip[stream];
+#if defined(__SAFE_C__)   /* the stream is all of the input: ilowest's bounds */
+    {   const BYTE* const lo = args->ilowest;
+        size_t const size = (size_t)((const BYTE*)__builtin_get_pointer_upper_bound(lo) - lo);
+        BIT_DSTREAM_SET(bit, (const char*)lo, size, (size_t)(args->ip[stream] - lo));
+    }
+#else
+    BIT_DSTREAM_SET(bit, (const char*)args->ilowest, 0, (size_t)(args->ip[stream] - args->ilowest));
+#endif
 
     return 0;
 }
@@ -723,6 +728,16 @@ HUF_ASM_DECL void HUF_decompress4X1_usingDTable_internal_fast_asm_loop(HUF_Decom
 
 #endif
 
+/* HUF_KREAD64(), HUF_KWRITE16() : MEM_read64() and MEM_write16() on the raw pointers of the
+ * two kernels below, which keep them in bounds by their own limits (Safe C). */
+#if defined(__SAFE_C__)
+#  define HUF_KREAD64(p) MEM_read64(__unsafe_forge_bidi_indexable(const BYTE*, (p), 8))
+#  define HUF_KWRITE16(p, v) MEM_write16(__unsafe_forge_bidi_indexable(BYTE*, (p), 2), (v))
+#else
+#  define HUF_KREAD64(p) MEM_read64(p)
+#  define HUF_KWRITE16(p, v) MEM_write16((p), (v))
+#endif
+
 /* Safe C kernel: in bounds by the loop's own limits, set before each pass from the
  * pointers HUF_DecompressFastArgs_init() made (checked, within dst and src). A pass
  * writes 5 bytes per stream and reads 8 at ip[s] after moving it back at most 7;
@@ -735,22 +750,23 @@ ZSTD_SAFEC_KERNEL static HUF_FAST_BMI2_ATTRS
 void HUF_decompress4X1_usingDTable_internal_fast_c_loop(HUF_DecompressFastArgs* args)
 {
     U64 bits[4];
-    BYTE const* __bidi_indexable ip[4];
-    BYTE* __bidi_indexable op[4];
+    BYTE const* __unsafe_indexable ip[4];
+    BYTE* __unsafe_indexable op[4];
     U16 const* const dtable = (U16 const*)args->dt;
-    BYTE* const oend = args->oend;
-    BYTE const* const ilowest = args->ilowest;
+    BYTE* __unsafe_indexable const oend = args->oend;
+    BYTE const* __unsafe_indexable const ilowest = args->ilowest;
 
     /* Copy the arguments to local variables */
-    ZSTD_memcpy(&bits, &args->bits, sizeof(bits));
-    ZSTD_memcpy((void*)(&ip), &args->ip, sizeof(ip));
-    ZSTD_memcpy(&op, &args->op, sizeof(op));
+    /* element by element: a memcpy of the pointer arrays keeps them out of registers under Safe C */
+    {   int s;
+        for (s = 0; s < 4; ++s) { bits[s] = args->bits[s]; ip[s] = args->ip[s]; op[s] = args->op[s]; }
+    }
 
     assert(MEM_isLittleEndian());
     assert(!MEM_32bits());
 
     for (;;) {
-        BYTE* olimit;
+        BYTE* __unsafe_indexable olimit;
         int stream;
 
         /* Assert loop preconditions */
@@ -813,7 +829,7 @@ void HUF_decompress4X1_usingDTable_internal_fast_c_loop(HUF_DecompressFastArgs* 
         U64 const nbBytes = ctz >> 3;                               \
         op[(_stream)] += 5;                                         \
         ip[(_stream)] -= nbBytes;                                   \
-        bits[(_stream)] = MEM_read64(ip[(_stream)]) | 1;            \
+        bits[(_stream)] = HUF_KREAD64(ip[(_stream)]) | 1;            \
         bits[(_stream)] <<= nbBits;                                 \
     } while (0)
 
@@ -839,9 +855,16 @@ void HUF_decompress4X1_usingDTable_internal_fast_c_loop(HUF_DecompressFastArgs* 
 _out:
 
     /* Save the final values of each of the state variables back to args. */
-    ZSTD_memcpy(&args->bits, &bits, sizeof(bits));
-    ZSTD_memcpy((void*)(&args->ip), &ip, sizeof(ip));
-    ZSTD_memcpy(&args->op, &op, sizeof(op));
+    {   int s;
+        /* the checked pointers moved on by as much as the raw ones did, so they keep their bounds */
+        for (s = 0; s < 4; ++s) {
+            BYTE const* __unsafe_indexable const ip0 = args->ip[s];
+            BYTE* __unsafe_indexable const op0 = args->op[s];
+            args->bits[s] = bits[s];
+            args->ip[s] += ip[s] - ip0;
+            args->op[s] += op[s] - op0;
+        }
+    }
 }
 
 /**
@@ -1542,16 +1565,17 @@ ZSTD_SAFEC_KERNEL static HUF_FAST_BMI2_ATTRS
 void HUF_decompress4X2_usingDTable_internal_fast_c_loop(HUF_DecompressFastArgs* args)
 {
     U64 bits[4];
-    BYTE const* __bidi_indexable ip[4];
-    BYTE* __bidi_indexable op[4];
-    BYTE* __bidi_indexable oend[4];
+    BYTE const* __unsafe_indexable ip[4];
+    BYTE* __unsafe_indexable op[4];
+    BYTE* __unsafe_indexable oend[4];
     HUF_DEltX2 const* const dtable = (HUF_DEltX2 const*)args->dt;
-    BYTE const* const ilowest = args->ilowest;
+    BYTE const* __unsafe_indexable const ilowest = args->ilowest;
 
     /* Copy the arguments to local registers. */
-    ZSTD_memcpy(&bits, &args->bits, sizeof(bits));
-    ZSTD_memcpy((void*)(&ip), &args->ip, sizeof(ip));
-    ZSTD_memcpy(&op, &args->op, sizeof(op));
+    /* element by element: a memcpy of the pointer arrays keeps them out of registers under Safe C */
+    {   int s;
+        for (s = 0; s < 4; ++s) { bits[s] = args->bits[s]; ip[s] = args->ip[s]; op[s] = args->op[s]; }
+    }
 
     oend[0] = op[1];
     oend[1] = op[2];
@@ -1562,7 +1586,7 @@ void HUF_decompress4X2_usingDTable_internal_fast_c_loop(HUF_DecompressFastArgs* 
     assert(!MEM_32bits());
 
     for (;;) {
-        BYTE* olimit;
+        BYTE* __unsafe_indexable olimit;
         int stream;
 
         /* Assert loop preconditions */
@@ -1625,7 +1649,7 @@ void HUF_decompress4X2_usingDTable_internal_fast_c_loop(HUF_DecompressFastArgs* 
         if ((_decode3) || (_stream) != 3) {                    \
             U64 const index = bits[(_stream)] >> 53;           \
             size_t const entry = MEM_readLE32(&dtable[index]); \
-            MEM_write16(op[(_stream)], (U16)entry);            \
+            HUF_KWRITE16(op[(_stream)], (U16)entry);            \
             bits[(_stream)] <<= (entry >> 16) & 0x3F;          \
             op[(_stream)] += entry >> 24;                      \
         }                                                      \
@@ -1639,7 +1663,7 @@ void HUF_decompress4X2_usingDTable_internal_fast_c_loop(HUF_DecompressFastArgs* 
             U64 const nbBits = ctz & 7;                                 \
             U64 const nbBytes = ctz >> 3;                               \
             ip[(_stream)] -= nbBytes;                                   \
-            bits[(_stream)] = MEM_read64(ip[(_stream)]) | 1;            \
+            bits[(_stream)] = HUF_KREAD64(ip[(_stream)]) | 1;            \
             bits[(_stream)] <<= nbBits;                                 \
         }                                                               \
     } while (0)
@@ -1683,9 +1707,16 @@ void HUF_decompress4X2_usingDTable_internal_fast_c_loop(HUF_DecompressFastArgs* 
 _out:
 
     /* Save the final values of each of the state variables back to args. */
-    ZSTD_memcpy(&args->bits, &bits, sizeof(bits));
-    ZSTD_memcpy((void*)(&args->ip), &ip, sizeof(ip));
-    ZSTD_memcpy(&args->op, &op, sizeof(op));
+    {   int s;
+        /* the checked pointers moved on by as much as the raw ones did, so they keep their bounds */
+        for (s = 0; s < 4; ++s) {
+            BYTE const* __unsafe_indexable const ip0 = args->ip[s];
+            BYTE* __unsafe_indexable const op0 = args->op[s];
+            args->bits[s] = bits[s];
+            args->ip[s] += ip[s] - ip0;
+            args->op[s] += op[s] - op0;
+        }
+    }
 }
 
 

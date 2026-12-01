@@ -810,7 +810,12 @@ typedef struct {
 
 typedef struct {
     size_t state;
-    const ZSTD_seqSymbol* __bidi_indexable table;
+#if defined(__SAFE_C__)   /* a counted pointer stays in registers; a wide one is copied through memory */
+    const ZSTD_seqSymbol* __counted_by(tableSize) table;
+    size_t tableSize;   /* 1 << the table header's tableLog */
+#else
+    const ZSTD_seqSymbol* table;
+#endif
 } ZSTD_fseState;
 
 typedef struct {
@@ -941,25 +946,23 @@ FORCE_NOINLINE
 ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
 size_t ZSTD_execSequenceEnd(BYTE* __bidi_indexable op,
     BYTE* __bidi_indexable const oend, seq_t sequence,
-    const BYTE* __bidi_indexable* litPtr, const BYTE* __bidi_indexable const litLimit,
+    const BYTE* __bidi_indexable const lit, const BYTE* __bidi_indexable const litLimit,
     const BYTE* __bidi_indexable const prefixStart, const BYTE* __bidi_indexable const virtualStart, const BYTE* __bidi_indexable const dictEnd)
 {
     BYTE* __bidi_indexable const oLitEnd = op + sequence.litLength;
     size_t const sequenceLength = sequence.litLength + sequence.matchLength;
-    const BYTE* __bidi_indexable const iLitEnd = *litPtr + sequence.litLength;
     const BYTE* __bidi_indexable match = oLitEnd - sequence.offset;
     BYTE* __bidi_indexable const oend_w = oend - WILDCOPY_OVERLENGTH;
 
     /* bounds checks : careful of address space overflow in 32-bit mode */
     RETURN_ERROR_IF(sequenceLength > (size_t)(oend - op), dstSize_tooSmall, "last match must fit within dstBuffer");
-    RETURN_ERROR_IF(sequence.litLength > (size_t)(litLimit - *litPtr), corruption_detected, "try to read beyond literal buffer");
+    RETURN_ERROR_IF(sequence.litLength > (size_t)(litLimit - lit), corruption_detected, "try to read beyond literal buffer");
     assert(op < op + sequenceLength);
     assert(oLitEnd < op + sequenceLength);
 
     /* copy literals */
-    ZSTD_safecopy(op, oend_w, *litPtr, sequence.litLength, ZSTD_no_overlap);
+    ZSTD_safecopy(op, oend_w, lit, sequence.litLength, ZSTD_no_overlap);
     op = oLitEnd;
-    *litPtr = iLitEnd;
 
     /* copy Match */
     if (sequence.offset > (size_t)(oLitEnd - prefixStart)) {
@@ -989,29 +992,28 @@ FORCE_NOINLINE
 ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
 size_t ZSTD_execSequenceEndSplitLitBuffer(BYTE* __bidi_indexable op,
     BYTE* __bidi_indexable const oend, const BYTE* __bidi_indexable const oend_w, seq_t sequence,
-    const BYTE* __bidi_indexable* litPtr, const BYTE* __bidi_indexable const litLimit,
+    const BYTE* __bidi_indexable const lit, const BYTE* __bidi_indexable const litLimit,
     const BYTE* __bidi_indexable const prefixStart, const BYTE* __bidi_indexable const virtualStart, const BYTE* __bidi_indexable const dictEnd)
 {
     BYTE* __bidi_indexable const oLitEnd = op + sequence.litLength;
     size_t const sequenceLength = sequence.litLength + sequence.matchLength;
-    const BYTE* __bidi_indexable const iLitEnd = *litPtr + sequence.litLength;
+    const BYTE* __bidi_indexable const iLitEnd = lit + sequence.litLength;
     const BYTE* __bidi_indexable match = oLitEnd - sequence.offset;
 
 
     /* bounds checks : careful of address space overflow in 32-bit mode */
     RETURN_ERROR_IF(sequenceLength > (size_t)(oend - op), dstSize_tooSmall, "last match must fit within dstBuffer");
-    RETURN_ERROR_IF(sequence.litLength > (size_t)(litLimit - *litPtr), corruption_detected, "try to read beyond literal buffer");
+    RETURN_ERROR_IF(sequence.litLength > (size_t)(litLimit - lit), corruption_detected, "try to read beyond literal buffer");
     assert(op < op + sequenceLength);
     assert(oLitEnd < op + sequenceLength);
 
-    /* The literals still to be read live in dst at [*litPtr, litLimit).
+    /* The literals still to be read live in dst at [lit, litLimit).
      * The output of this sequence must not run past the literals it consumes. */
     RETURN_ERROR_IF(op + sequenceLength > iLitEnd, dstSize_tooSmall, "output should not catch up to and overwrite literal buffer");
 
     /* copy literals */
-    ZSTD_safecopyDstBeforeSrc(op, *litPtr, sequence.litLength);
+    ZSTD_safecopyDstBeforeSrc(op, lit, sequence.litLength);
     op = oLitEnd;
-    *litPtr = iLitEnd;
 
     /* copy Match */
     if (sequence.offset > (size_t)(oLitEnd - prefixStart)) {
@@ -1032,6 +1034,38 @@ size_t ZSTD_execSequenceEndSplitLitBuffer(BYTE* __bidi_indexable op,
     }
     ZSTD_safecopy(op, oend_w, match, sequence.matchLength, ZSTD_overlap_src_before_dst);
     return sequenceLength;
+}
+
+/* ZSTD_copySequence() : the literals, then the match, of one sequence whose match lies
+ * in the current prefix. Safe C kernel: out, lit and match are each checked at the
+ * call to hold their counts; the copies below touch only out[0, litLength +
+ * matchLength + WILDCOPY_OVERLENGTH), lit[0, litLength + WILDCOPY_OVERLENGTH) and
+ * match[0, matchLength + WILDCOPY_OVERLENGTH), since ZSTD_copy16(), ZSTD_wildcopy()
+ * and ZSTD_overlapCopy8() stay within length + WILDCOPY_OVERLENGTH of their start. */
+ZSTD_SAFEC_KERNEL HINT_INLINE void
+ZSTD_copySequence(BYTE* __counted_by(litLength + matchLength + WILDCOPY_OVERLENGTH) out,
+                  const BYTE* __counted_by(litLength + WILDCOPY_OVERLENGTH) lit,
+                  const BYTE* __counted_by(matchLength + WILDCOPY_OVERLENGTH) match,
+                  size_t litLength, size_t matchLength, size_t offset)
+{
+    BYTE* __bidi_indexable op = out;
+    const BYTE* __bidi_indexable ip = match;
+    ZSTD_copy16(op, lit);
+    if (UNLIKELY(litLength > 16)) {
+        ZSTD_wildcopy(op + 16, lit + 16, litLength - 16, ZSTD_no_overlap);
+    }
+    op += litLength;
+    /* Nearly all offsets are >= WILDCOPY_VECLEN bytes, which means we can use wildcopy
+     * without overlap checking. */
+    if (LIKELY(offset >= WILDCOPY_VECLEN)) {
+        ZSTD_wildcopy(op, ip, matchLength, ZSTD_no_overlap);
+        return;
+    }
+    /* Copy 8 bytes and spread the offset to be >= 8. */
+    ZSTD_overlapCopy8(&op, &ip, offset);
+    if (matchLength > 8) {
+        ZSTD_wildcopy(op, ip, matchLength - 8, ZSTD_overlap_src_before_dst);
+    }
 }
 
 HINT_INLINE
@@ -1064,7 +1098,11 @@ size_t ZSTD_execSequence(BYTE* __bidi_indexable op,
         iLitEnd > litLimit ||
         oMatchEnd > oend_w ||
         (MEM_32bits() && (size_t)(oend - op) < sequenceLength + WILDCOPY_OVERLENGTH)))
-        return ZSTD_execSequenceEnd(op, oend, sequence, litPtr, litLimit, prefixStart, virtualStart, dictEnd);
+    {   /* literals by value, so that litPtr can stay in a register */
+        size_t const r = ZSTD_execSequenceEnd(op, oend, sequence, *litPtr, litLimit, prefixStart, virtualStart, dictEnd);
+        if (!ZSTD_isError(r)) *litPtr = iLitEnd;
+        return r;
+    }
 
     /* Assumptions (everything else goes into ZSTD_execSequenceEnd()) */
     assert(op <= oLitEnd /* No overflow */);
@@ -1073,6 +1111,14 @@ size_t ZSTD_execSequence(BYTE* __bidi_indexable op,
     assert(iLitEnd <= litLimit /* Literal length is in bounds */);
     assert(oLitEnd <= oend_w /* Can wildcopy literals */);
     assert(oMatchEnd <= oend_w /* Can wildcopy matches */);
+
+    /* Matches within the current prefix (nearly all of them): literals and match in
+     * one kernel call, its three buffers checked at the call. */
+    if (LIKELY(sequence.offset <= (size_t)(oLitEnd - prefixStart))) {
+        ZSTD_copySequence(op, *litPtr, match, sequence.litLength, sequence.matchLength, sequence.offset);
+        *litPtr = iLitEnd;   /* update for next sequence */
+        return sequenceLength;
+    }
 
     /* Copy Literals:
      * Split out litLength <= 16 since it is nearly always true. +1.6% on gcc-9.
@@ -1157,7 +1203,10 @@ size_t ZSTD_execSequenceSplitLitBuffer(BYTE* __bidi_indexable op,
             iLitEnd > litLimit ||
             oMatchEnd > oend_w ||
             (MEM_32bits() && (size_t)(oend - op) < sequenceLength + WILDCOPY_OVERLENGTH)))
-        return ZSTD_execSequenceEndSplitLitBuffer(op, oend, oend_w, sequence, litPtr, litLimit, prefixStart, virtualStart, dictEnd);
+    {   size_t const r = ZSTD_execSequenceEndSplitLitBuffer(op, oend, oend_w, sequence, *litPtr, litLimit, prefixStart, virtualStart, dictEnd);
+        if (!ZSTD_isError(r)) *litPtr = iLitEnd;
+        return r;
+    }
 
     /* Assumptions (everything else goes into ZSTD_execSequenceEnd()) */
     assert(op <= oLitEnd /* No overflow */);
@@ -1166,6 +1215,14 @@ size_t ZSTD_execSequenceSplitLitBuffer(BYTE* __bidi_indexable op,
     assert(iLitEnd <= litLimit /* Literal length is in bounds */);
     assert(oLitEnd <= oend_w /* Can wildcopy literals */);
     assert(oMatchEnd <= oend_w /* Can wildcopy matches */);
+
+    /* Matches within the current prefix (nearly all of them): literals and match in
+     * one kernel call, its three buffers checked at the call. */
+    if (LIKELY(sequence.offset <= (size_t)(oLitEnd - prefixStart))) {
+        ZSTD_copySequence(op, *litPtr, match, sequence.litLength, sequence.matchLength, sequence.offset);
+        *litPtr = iLitEnd;   /* update for next sequence */
+        return sequenceLength;
+    }
 
     /* Copy Literals:
      * Split out litLength <= 16 since it is nearly always true. +1.6% on gcc-9.
@@ -1226,7 +1283,7 @@ size_t ZSTD_execSequenceSplitLitBuffer(BYTE* __bidi_indexable op,
 }
 
 
-static void
+FORCE_INLINE_TEMPLATE void
 ZSTD_initFseState(ZSTD_fseState* DStatePtr, BIT_DStream_t* bitD, const ZSTD_seqSymbol* __bidi_indexable dt)
 {
     const ZSTD_seqSymbol_header* const DTableH = (const ZSTD_seqSymbol_header*)dt;
@@ -1234,7 +1291,12 @@ ZSTD_initFseState(ZSTD_fseState* DStatePtr, BIT_DStream_t* bitD, const ZSTD_seqS
     DEBUGLOG(6, "ZSTD_initFseState : val=%u using %u bits",
                 (U32)DStatePtr->state, DTableH->tableLog);
     BIT_reloadDStream(bitD);
+#if defined(__SAFE_C__)   /* checks that dt holds the 2^tableLog cells its header claims */
     DStatePtr->table = dt + 1;
+    DStatePtr->tableSize = (size_t)1 << DTableH->tableLog;
+#else
+    DStatePtr->table = dt + 1;
+#endif
 }
 
 FORCE_INLINE_TEMPLATE void
@@ -1466,7 +1528,7 @@ ZSTD_decodeSequence(seqState_t* seqState, const ZSTD_longOffset_e longOffsets, c
 
 #if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION) && defined(FUZZING_ASSERT_VALID_SEQUENCE)
 #if DEBUGLEVEL >= 1
-static int ZSTD_dictionaryIsActive(ZSTD_DCtx const* dctx, BYTE const* prefixStart, BYTE const* oLitEnd)
+static int ZSTD_dictionaryIsActive(ZSTD_DCtx const* dctx, BYTE const* __bidi_indexable prefixStart, BYTE const* __bidi_indexable oLitEnd)
 {
     size_t const windowSize = dctx->fParams.windowSize;
     /* No dictionary used. */
@@ -1732,7 +1794,7 @@ ZSTD_decompressSequences_bodySplitLitBuffer( ZSTD_DCtx* dctx,
         /* check if reached exact end */
         DEBUGLOG(5, "ZSTD_decompressSequences_bodySplitLitBuffer: after decode loop, remaining nbSeq : %i", nbSeq);
         RETURN_ERROR_IF(nbSeq, corruption_detected, "");
-        DEBUGLOG(5, "bitStream : start=%p, ptr=%p, bitsConsumed=%u", seqState.DStream.start, seqState.DStream.ptr, seqState.DStream.bitsConsumed);
+        DEBUGLOG(5, "bitStream : pos=%u, bitsConsumed=%u", (unsigned)BIT_DSTREAM_DIST(&seqState.DStream), seqState.DStream.bitsConsumed);
         RETURN_ERROR_IF(!BIT_endOfDStream(&seqState.DStream), corruption_detected, "");
         /* save reps for next block */
         { U32 i; for (i=0; i<ZSTD_REP_NUM; i++) dctx->entropy.rep[i] = (U32)(seqState.prevOffset[i]); }

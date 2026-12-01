@@ -6,8 +6,14 @@
 #   asan   AddressSanitizer report   crash  any other signal (unchecked)
 # Usage: ./safe-c-fuzz.sh N SEED BIN...   (frames: safe-c-bench/fuzz/*.zst)
 set -u
-cd "$(dirname "$0")/safe-c-bench"
 n=$1; seed=$2; shift 2
+bins=()
+for b in "$@"; do
+  [ -x "$b" ] || { echo "no binary: $b" >&2; exit 2; }
+  bins+=("$(cd "$(dirname "$b")" && pwd)/$(basename "$b")")
+done
+set -- "${bins[@]}"
+cd "$(dirname "$0")/safe-c-bench"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 frames=(fuzz/*.zst)
 for ((i = 0; i < n; i++)); do

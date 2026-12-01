@@ -2508,12 +2508,12 @@ typedef XXH32_hash_t xxh_u32;
  * Trusted (Safe C): the API says it holds `len` bytes; NULL is allowed with len 0 and
  * becomes an empty buffer. Other compilers: a cast. */
 #if defined(__SAFE_C__)
-__unsafe _Trusted static const xxh_u8* __counted_by(len)
+static const xxh_u8* __counted_by(len)
 XXH_bytes(const void* _Nullable __sized_by_or_null(len) input, size_t len)
 {
     static const xxh_u8 XXH_noBytes[1] = { 0 };
-    if (input == NULL) return __unsafe_forge_bidi_indexable(const xxh_u8*, XXH_noBytes, 0);
-    return __unsafe_forge_bidi_indexable(const xxh_u8*, input, len);
+    if (input == NULL) __unsafe { return __unsafe_forge_bidi_indexable(const xxh_u8*, XXH_noBytes, 0); }
+    __unsafe { return __unsafe_forge_bidi_indexable(const xxh_u8*, input, len); }
 }
 #else
 #  define XXH_bytes(input, len) ((const xxh_u8*)(input))

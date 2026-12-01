@@ -1592,20 +1592,20 @@ static void ZSTD_assertValidSequence(
  * ZSTD_refDictContent() installs); zstd's API asks the caller to keep both in place.
  * Other compilers: the pointers themselves. */
 #if defined(__SAFE_C__)
-ZSTD_SAFEC_TRUSTED static BYTE* __bidi_indexable
+static BYTE* __bidi_indexable
 ZSTD_outWithHistory(const BYTE* __bidi_indexable prefixStart, BYTE* __counted_by(size) dst, size_t size)
 {
     size_t histSize;
     if (prefixStart > dst || prefixStart == NULL) return dst;   /* no history in this buffer */
     histSize = (size_t)(dst - prefixStart);
-    return __unsafe_forge_bidi_indexable(BYTE*, (BYTE*)prefixStart, histSize + size) + histSize;
+    __unsafe { return __unsafe_forge_bidi_indexable(BYTE*, (BYTE*)prefixStart, histSize + size) + histSize; }
 }
-ZSTD_SAFEC_TRUSTED static const BYTE* __bidi_indexable
+static const BYTE* __bidi_indexable
 ZSTD_dictEndWithHistory(ZSTD_DCtx const* dctx)
 {
     size_t const dictSize = (size_t)(dctx->prefixStart - dctx->virtualStart);
     if (dctx->dictEnd == NULL) return dctx->dictEnd;
-    return __unsafe_forge_bidi_indexable(const BYTE*, dctx->dictEnd - dictSize, dictSize) + dictSize;
+    __unsafe { return __unsafe_forge_bidi_indexable(const BYTE*, dctx->dictEnd - dictSize, dictSize) + dictSize; }
 }
 /* the start of the history, as a pointer within out's bounds */
 #  define ZSTD_PREFIX_IN(out, dst, prefixStart) ((out) - ((dst) - (prefixStart)))

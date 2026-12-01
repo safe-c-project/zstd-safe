@@ -37,16 +37,15 @@
    @annotation `_Take(place)` | Safe C | moves an owned pointer out of a field or global, leaving null | `Option::take` | `struct node *_Owned _Nullable pop(struct node *n) { return _Take(n->next); }`
    @annotation `T *_Static` | Safe C | points only at string literals, globals or functions | `&'static T` | `struct op { const char *_Static name; int code; };`
    @annotation `_Noescape` | Safe C (Clang's `noescape`) | on a parameter: the function does not keep the pointer | a plain `&T` parameter, which cannot outlive the call | `size_t count_spaces(const char *s _Noescape);`
-   @annotation `T *_Unchecked` | Safe C | kept for its value: stored, copied and compared freely, followed only inside a `_Trusted` function | `*const T` (a raw pointer) | `struct child { struct child *_Unchecked _Nullable up; };`
-   @annotation `struct _Private` | Safe C | its fields are read and written only by `_Trusted` functions, the ones that keep its promises (`thread.h`'s handles) | private fields | `struct _Private handle { struct run *_Owned _Nullable run; };`
+   @annotation `T *_Unchecked` | Safe C | kept for its value: stored, copied and compared freely, followed only inside `__unsafe` | `*const T` (a raw pointer) | `struct child { struct child *_Unchecked _Nullable up; };`
+   @annotation `struct _Private` | Safe C | its fields are read and written only inside `__unsafe`, by the functions that keep its promises (`thread.h`'s handles) | private fields | `struct _Private handle { struct run *_Owned _Nullable run; };`
    @annotation `struct _View` | Safe C | a struct holding borrows: lives in locals and parameters, and ends with what it borrows | a struct with a lifetime, `struct S<'a>` | `struct _View span { const int *__counted_by(n) p; int n; };`
    @annotation `_Tagged_by(f)`, `_When(V)` | Safe C | a union whose live member is named by the sibling field `f`: a member is read or written only where `f` is known to be one of its `_When` values; a `switch` on `f` must handle every value | an `enum` with data, and `match` | `struct shape { int kind; union _Tagged_by(kind) { double radius _When(0); double side _When(1); }; };`
    @annotation `_Guarded_by(m)` | Safe C (Clang's `guarded_by`) | data read or written only while holding lock `m`; Clang's thread-safety analysis checks it | `Mutex<T>` | `struct _Capability("mutex") mtx { int state; }; struct mtx stats_lock; int hits _Guarded_by(stats_lock);`
    @annotation `_Requires(m)`, `_Acquires(m)`, `_Releases(m)` | Safe C (Clang's thread-safety attributes) | a function's callers must hold `m`; or it takes or releases `m` | a `MutexGuard` held across a call | `void bump(void) _Requires(&stats_lock);`
    @annotation `_Until_next_call` | Safe C | on a function: its result is valid until the next call into the library, as `getenv`'s is; copy what you keep | a borrow of the library's buffer | `const char *dl_last_error(void) _Until_next_call;`
-   @annotation `_Trusted` | Safe C | a function whose ownership is not checked inside; its callers are held to its signature | a safe function around an `unsafe` body | `_Trusted void swap(struct node *a, struct node *b);`
    @annotation `_Send` | Safe C | on an `_Owned` parameter: what it points to owns everything it reaches, so it can move to another thread (safe-c-std/thread.h) | `Send` | `struct job { int *_Owned _Nullable data; }; void spawn(struct job *_Owned _Send j);`
-   @annotation `__unsafe` | Safe C | a block or function where Safe C's rules are lifted, except ownership (that is `_Trusted`) | `unsafe { }` | `int first(va_list ap) { int v; __unsafe { v = va_arg(ap, int); } return v; }`
+   @annotation `__unsafe` | Safe C | a block or function where Safe C's rules are lifted; a block's ownership is still checked, a function's is not (its callers are held to its signature, and a function whose body would pass is rejected) | `unsafe { }` | `int first(va_list ap) { int v; __unsafe { v = va_arg(ap, int); } return v; }`
    @annotation `#pragma clang safe_c legacy` | Safe C | in a header not yet ported: its declarations are trusted, its code unchecked | an `extern "C"` block over unaudited C | first line of a header not yet ported
    @annotation `_Slice(T, name, base, start, n)` | Safe C | declares `name`, `n` elements of `base` from index `start`, and its count `name_n`; checked once where it is made, so a loop over it has no check per element (a slice that does not fit stops the program there) | `&buf[start..start + n]` | `void tail(const unsigned char *__counted_by(n) out, size_t n, size_t at) { _Slice(const unsigned char, from, out, at, 4); (void)from; }`
    @annotation `__unsafe _No_bounds_checks` | Safe C | on a function: compiled without run-time bounds, null and integer checks, for an audited hot loop; say in a comment why every access is in bounds | `get_unchecked` | `__unsafe _No_bounds_checks static void zero(int *__counted_by(n) p, size_t n) { for (size_t i = 0; i < n; i++) p[i] = 0; }`
@@ -164,7 +163,10 @@ char *getenv(const char *__null_terminated);
 #endif
 
 /* __unsafe marks a block or a function in which Safe C's own rules are not
-   enforced: `__unsafe { ... }` or `__unsafe int f(void) { ... }`. Elsewhere
+   enforced: `__unsafe { ... }` or `__unsafe int f(void) { ... }`. On a
+   function it also turns off the ownership checks of its body (callers are
+   held to its signature); a function whose body would pass them is rejected,
+   so the lines that need it go in an `__unsafe { }` block instead. Elsewhere
    it expands to nothing, and `__unsafe { ... }` is an ordinary block. */
 #if defined(__has_c_attribute) && !defined(__SAFEC_EDITOR)
 #if __has_c_attribute(clang::suppress)
@@ -220,9 +222,6 @@ char *getenv(const char *__null_terminated);
 #else
 #define _Empties
 #endif
-/* On a function: its ownership is not checked inside; its callers are held to
-   its signature all the same. */
-#define _Trusted __attribute__((annotate("safec_trusted")))
 /* On a function: its result points into storage the library may change at its
    next call, as getenv's does; the caller copies what it keeps. */
 #define _Until_next_call __attribute__((annotate("safec_until_next_call")))
@@ -231,7 +230,7 @@ char *getenv(const char *__null_terminated);
    thread, which then holds no borrow of this one's memory. Like Rust's Send. */
 #define _Send __attribute__((annotate("safec_send")))
 /* A pointer kept for its value: stored, copied and compared freely, followed
-   only inside a _Trusted function. */
+   only inside __unsafe. */
 #if (defined(__SAFE_C__) && !defined(__SAFEC_EDITOR))
 #define _Unchecked [[clang::annotate_type("safec_unchecked")]]
 #else /* plain clang: [[]] after _Nullable would not parse */
@@ -245,8 +244,8 @@ char *getenv(const char *__null_terminated);
 #else
 #define _View
 #endif
-/* On a struct: its fields are read and written only by '_Trusted' functions,
-   which keep its promises (a thread handle: the spawner must not reach the
+/* On a struct: its fields are read and written only inside '__unsafe', by the
+   functions that keep its promises (a thread handle: the spawner must not reach the
    running thread's data through it). */
 #if (defined(__clang__) && !defined(__SAFEC_EDITOR))
 #define _Private __attribute__((annotate("safec_private")))
@@ -268,7 +267,6 @@ char *getenv(const char *__null_terminated);
 #define _Empties
 #define _View
 #define _Private
-#define _Trusted
 #define _Until_next_call
 #define _Send
 /* Evaluates lv twice; fine for the plain lvalues take is used on. */

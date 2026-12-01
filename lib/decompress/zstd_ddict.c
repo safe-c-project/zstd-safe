@@ -160,9 +160,10 @@ static size_t ZSTD_initDDict_internal(ZSTD_DDict* ddict,
 
 /* ZSTD_DDict_alloc(), ZSTD_DDict_inPlace(), ZSTD_DDict_free() : memory for a DDict, from the allocator
  * or from the caller's static buffer (8-aligned, at least sizeof(ZSTD_DDict) bytes,
- * checked by the caller). Trusted (Safe C): raw bytes become a struct that holds
- * pointers; under Safe C they are zeroed first, so no pointer field starts as garbage. */
-ZSTD_SAFEC_TRUSTED static ZSTD_DDict* ZSTD_NULLABLE ZSTD_DDict_alloc(ZSTD_customMem customMem)
+ * checked by the caller). Under Safe C the bytes are zeroed first, so no pointer field
+ * starts as garbage; the in-place and free paths are unsafe (raw caller bytes become a
+ * struct, a typed pointer goes back to the allocator). */
+static ZSTD_DDict* ZSTD_NULLABLE ZSTD_DDict_alloc(ZSTD_customMem customMem)
 {
 #if defined(__SAFE_C__)
     return (ZSTD_DDict*)ZSTD_customCalloc(sizeof(ZSTD_DDict), customMem);

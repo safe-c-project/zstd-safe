@@ -94,11 +94,12 @@
 *   Safe C: typed memory
 ***************************************************************/
 /* Allocators hand back `void*`; these give that memory the struct type it will hold.
- * Trusted (Safe C): raw bytes become structs that hold pointers. Under Safe C the
- * bytes are zeroed first, so no pointer field starts as garbage; other compilers keep
- * malloc. A static DCtx lives at the start of the caller's 8-aligned workspace of at
- * least sizeof(ZSTD_DCtx) bytes (checked by ZSTD_initStaticDCtx). Frees are free(). */
-ZSTD_SAFEC_TRUSTED static ZSTD_DCtx* ZSTD_NULLABLE ZSTD_DCtx_alloc(ZSTD_customMem customMem)
+ * Under Safe C the bytes are zeroed first (calloc), so no pointer field starts as
+ * garbage; other compilers keep malloc. The in-place and free paths are unsafe: raw
+ * caller bytes become a struct, and a typed pointer goes back to the allocator.
+ * A static DCtx lives at the start of the caller's 8-aligned workspace of at least
+ * sizeof(ZSTD_DCtx) bytes (checked by ZSTD_initStaticDCtx). Frees are free(). */
+static ZSTD_DCtx* ZSTD_NULLABLE ZSTD_DCtx_alloc(ZSTD_customMem customMem)
 {
 #if defined(__SAFE_C__)
     return (ZSTD_DCtx*)ZSTD_customCalloc(sizeof(ZSTD_DCtx), customMem);
@@ -118,7 +119,7 @@ ZSTD_SAFEC_TRUSTED static void ZSTD_DCtx_free(ZSTD_DCtx* dctx, ZSTD_customMem cu
 {
     ZSTD_customFree(dctx, customMem);
 }
-ZSTD_SAFEC_TRUSTED static ZSTD_DDictHashSet* ZSTD_NULLABLE ZSTD_DDictHashSet_alloc(ZSTD_customMem customMem)
+static ZSTD_DDictHashSet* ZSTD_NULLABLE ZSTD_DDictHashSet_alloc(ZSTD_customMem customMem)
 {
 #if defined(__SAFE_C__)
     return (ZSTD_DDictHashSet*)ZSTD_customCalloc(sizeof(ZSTD_DDictHashSet), customMem);
@@ -131,7 +132,7 @@ ZSTD_SAFEC_TRUSTED static void ZSTD_DDictHashSet_free(ZSTD_DDictHashSet* hashSet
     ZSTD_customFree(hashSet, customMem);
 }
 /* a table of n DDict references, all NULL (calloc) */
-ZSTD_SAFEC_TRUSTED static const ZSTD_DDict* ZSTD_NULLABLE* ZSTD_NULLABLE __counted_by_or_null(n)
+static const ZSTD_DDict* ZSTD_NULLABLE* ZSTD_NULLABLE __counted_by_or_null(n)
 ZSTD_DDictTable_alloc(size_t n, ZSTD_customMem customMem)
 {
     return (const ZSTD_DDict**)ZSTD_customCalloc(sizeof(ZSTD_DDict*) * n, customMem);

@@ -438,24 +438,24 @@ MEM_STATIC void MEM_check(void) { DEBUG_STATIC_ASSERT((sizeof(size_t)==4) || (si
  * these buffers hold bytes, and zstd's workspaces are its own integer scratch memory,
  * 4-byte aligned as documented. Other compilers: casts. */
 #if defined(__SAFE_C__)
-ZSTD_SAFEC_TRUSTED MEM_STATIC BYTE* __counted_by(size)
+MEM_STATIC BYTE* __counted_by(size)
 MEM_bytes(void* _Nullable __sized_by_or_null(size) p, size_t size)
 {
     static _Thread_local BYTE MEM_noBytes[1];
-    if (p == NULL) return __unsafe_forge_bidi_indexable(BYTE*, MEM_noBytes, 0);
-    return __unsafe_forge_bidi_indexable(BYTE*, p, size);
+    if (p == NULL) __unsafe { return __unsafe_forge_bidi_indexable(BYTE*, MEM_noBytes, 0); }
+    __unsafe { return __unsafe_forge_bidi_indexable(BYTE*, p, size); }
 }
-ZSTD_SAFEC_TRUSTED MEM_STATIC const BYTE* __counted_by(size)
+MEM_STATIC const BYTE* __counted_by(size)
 MEM_cbytes(const void* _Nullable __sized_by_or_null(size) p, size_t size)
 {
     static const BYTE MEM_noBytes[1] = { 0 };
-    if (p == NULL) return __unsafe_forge_bidi_indexable(const BYTE*, MEM_noBytes, 0);
-    return __unsafe_forge_bidi_indexable(const BYTE*, p, size);
+    if (p == NULL) __unsafe { return __unsafe_forge_bidi_indexable(const BYTE*, MEM_noBytes, 0); }
+    __unsafe { return __unsafe_forge_bidi_indexable(const BYTE*, p, size); }
 }
-ZSTD_SAFEC_TRUSTED MEM_STATIC U32* __counted_by(size / sizeof(U32))
+MEM_STATIC U32* __counted_by(size / sizeof(U32))
 MEM_u32s(void* __sized_by(size) p, size_t size)
 {
-    return __unsafe_forge_bidi_indexable(U32*, p, size / sizeof(U32) * sizeof(U32));
+    __unsafe { return __unsafe_forge_bidi_indexable(U32*, p, size / sizeof(U32) * sizeof(U32)); }
 }
 #else
 #  define MEM_bytes(p, size) ((BYTE*)(p))

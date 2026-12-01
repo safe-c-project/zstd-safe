@@ -230,14 +230,14 @@ size_t FSE_readNCount_bounded(
 /* Trusted (Safe C): fse.h asks the caller for *maxSVPtr+1 cells at normalizedCounter, a
  * size behind a pointer that Safe C cannot take as a count. zstd's own callers use
  * FSE_readNCount_bounded(), which is checked. */
-ZSTD_SAFEC_TRUSTED size_t FSE_readNCount_bmi2(
+size_t FSE_readNCount_bmi2(
         short* normalizedCounter, unsigned* maxSVPtr, unsigned* tableLogPtr,
         const void* __sized_by(hbSize) headerBuffer, size_t hbSize, int bmi2)
 {
     unsigned const nbCounters = *maxSVPtr + 1;
-    return FSE_readNCount_bounded(
+    __unsafe { return FSE_readNCount_bounded(
         __unsafe_forge_bidi_indexable(short*, normalizedCounter, nbCounters * sizeof(short)), nbCounters,
-        maxSVPtr, tableLogPtr, headerBuffer, hbSize, bmi2);
+        maxSVPtr, tableLogPtr, headerBuffer, hbSize, bmi2); }
 }
 
 size_t FSE_readNCount(

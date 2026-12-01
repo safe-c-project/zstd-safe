@@ -19,10 +19,12 @@
 /* Safe C: ZSTD_SAFEC_KERNEL marks a small audited kernel, compiled without run-time
  * checks; a comment at each one names the check before the call that keeps every
  * access in bounds (PORT.md lists them). ZSTD_SAFEC_TRUSTED marks a function whose
- * body Safe C does not check (a conversion it cannot see). Nothing elsewhere. */
+ * body Safe C does not check, ownership included (a conversion it cannot see, such
+ * as raw allocator bytes becoming a struct); where only a few lines need it they
+ * sit in an `__unsafe { }` block instead. Nothing elsewhere. */
 #if defined(__SAFE_C__)
 #  define ZSTD_SAFEC_KERNEL __unsafe _No_bounds_checks
-#  define ZSTD_SAFEC_TRUSTED __unsafe _Trusted
+#  define ZSTD_SAFEC_TRUSTED __unsafe
 #else
 #  define ZSTD_SAFEC_KERNEL
 #  define ZSTD_SAFEC_TRUSTED

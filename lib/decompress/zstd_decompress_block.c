@@ -44,7 +44,7 @@
 /*_*******************************************************
 *  Memory operations
 **********************************************************/
-static void ZSTD_copy4(void* dst, const void* src) { ZSTD_memcpy(dst, src, 4); }
+static void ZSTD_copy4(void* __sized_by(4) dst, const void* __sized_by(4) src) { ZSTD_memcpy(dst, src, 4); }
 
 
 /*-*************************************************************
@@ -60,7 +60,7 @@ static size_t ZSTD_blockSizeMax(ZSTD_DCtx const* dctx)
 
 /*! ZSTD_getcBlockSize() :
  *  Provides the size of compressed block from block header `src` */
-size_t ZSTD_getcBlockSize(const void* src, size_t srcSize,
+size_t ZSTD_getcBlockSize(const void* __sized_by(srcSize) src, size_t srcSize,
                           blockProperties_t* bpPtr)
 {
     RETURN_ERROR_IF(srcSize < ZSTD_blockHeaderSize, srcSize_wrong, "");
@@ -77,9 +77,10 @@ size_t ZSTD_getcBlockSize(const void* src, size_t srcSize,
 }
 
 /* Allocate buffer for literals, either overlapping current dst, or split between dst and litExtraBuffer, or stored entirely within litExtraBuffer */
-static void ZSTD_allocateLiteralsBuffer(ZSTD_DCtx* dctx, void* const dst, const size_t dstCapacity, const size_t litSize,
+static void ZSTD_allocateLiteralsBuffer(ZSTD_DCtx* dctx, void* const ZSTD_NULLABLE __sized_by_or_null(dstCapacity) dst, const size_t dstCapacity, const size_t litSize,
     const streaming_operation streaming, const size_t expectedWriteSize, const unsigned splitImmediately)
 {
+    BYTE* const ostart = MEM_bytes(dst, dstCapacity);
     size_t const blockSizeMax = ZSTD_blockSizeMax(dctx);
     assert(litSize <= blockSizeMax);
     assert(dctx->isFrameDecompression || streaming == not_streaming);
@@ -90,7 +91,7 @@ static void ZSTD_allocateLiteralsBuffer(ZSTD_DCtx* dctx, void* const dst, const 
          * extDict of our window, because it doesn't exist.
          * So if we have space after the end of the block, just put it there.
          */
-        dctx->litBuffer = (BYTE*)dst + blockSizeMax + WILDCOPY_OVERLENGTH;
+        dctx->litBuffer = ostart + blockSizeMax + WILDCOPY_OVERLENGTH;
         dctx->litBufferEnd = dctx->litBuffer + litSize;
         dctx->litBufferLocation = ZSTD_in_dst;
     } else if (litSize <= ZSTD_LITBUFFEREXTRASIZE) {
@@ -111,15 +112,15 @@ static void ZSTD_allocateLiteralsBuffer(ZSTD_DCtx* dctx, void* const dst, const 
          */
         if (splitImmediately) {
             /* won't fit in litExtraBuffer, so it will be split between end of dst and extra buffer */
-            dctx->litBuffer = (BYTE*)dst + expectedWriteSize - litSize + ZSTD_LITBUFFEREXTRASIZE - WILDCOPY_OVERLENGTH;
+            dctx->litBuffer = ostart + expectedWriteSize - litSize + ZSTD_LITBUFFEREXTRASIZE - WILDCOPY_OVERLENGTH;
             dctx->litBufferEnd = dctx->litBuffer + litSize - ZSTD_LITBUFFEREXTRASIZE;
         } else {
             /* initially this will be stored entirely in dst during huffman decoding, it will partially be shifted to litExtraBuffer after */
-            dctx->litBuffer = (BYTE*)dst + expectedWriteSize - litSize;
-            dctx->litBufferEnd = (BYTE*)dst + expectedWriteSize;
+            dctx->litBuffer = ostart + expectedWriteSize - litSize;
+            dctx->litBufferEnd = ostart + expectedWriteSize;
         }
         dctx->litBufferLocation = ZSTD_split;
-        assert(dctx->litBufferEnd <= (BYTE*)dst + expectedWriteSize);
+        assert(dctx->litBufferEnd <= ostart + expectedWriteSize);
     }
 }
 
@@ -151,13 +152,13 @@ static void ZSTD_zeroLiteralsBufferPadding(ZSTD_DCtx* dctx, size_t litSize)
  * @return : nb of bytes read from src (< srcSize )
  *  note : symbol not declared but exposed for fullbench */
 static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
-                          const void* src, size_t srcSize,   /* note : srcSize < BLOCKSIZE */
-                          void* dst, size_t dstCapacity, const streaming_operation streaming)
+                          const void* __sized_by(srcSize) src, size_t srcSize,   /* note : srcSize < BLOCKSIZE */
+                          void* ZSTD_NULLABLE __sized_by_or_null(dstCapacity) dst, size_t dstCapacity, const streaming_operation streaming)
 {
     DEBUGLOG(5, "ZSTD_decodeLiteralsBlock");
     RETURN_ERROR_IF(srcSize < MIN_CBLOCK_SIZE, corruption_detected, "");
 
-    {   const BYTE* const istart = (const BYTE*) src;
+    {   const BYTE* const istart = MEM_cbytes(src, srcSize);
         SymbolEncodingType_e const litEncType = (SymbolEncodingType_e)(istart[0] & 3);
         size_t const blockSizeMax = ZSTD_blockSizeMax(dctx);
 
@@ -256,7 +257,7 @@ static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
                     ZSTD_memmove(dctx->litBuffer + ZSTD_LITBUFFEREXTRASIZE - WILDCOPY_OVERLENGTH, dctx->litBuffer, litSize - ZSTD_LITBUFFEREXTRASIZE);
                     dctx->litBuffer += ZSTD_LITBUFFEREXTRASIZE - WILDCOPY_OVERLENGTH;
                     dctx->litBufferEnd -= WILDCOPY_OVERLENGTH;
-                    assert(dctx->litBufferEnd <= (BYTE*)dst + blockSizeMax);
+                    assert(dctx->litBufferEnd <= MEM_bytes(dst, dstCapacity) + blockSizeMax);
                 }
 
                 RETURN_ERROR_IF(HUF_isError(hufSuccess), corruption_detected, "");
@@ -365,11 +366,11 @@ static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
 
 /* Hidden declaration for fullbench */
 size_t ZSTD_decodeLiteralsBlock_wrapper(ZSTD_DCtx* dctx,
-                          const void* src, size_t srcSize,
-                          void* dst, size_t dstCapacity);
+                          const void* __sized_by(srcSize) src, size_t srcSize,
+                          void* ZSTD_NULLABLE __sized_by_or_null(dstCapacity) dst, size_t dstCapacity);
 size_t ZSTD_decodeLiteralsBlock_wrapper(ZSTD_DCtx* dctx,
-                          const void* src, size_t srcSize,
-                          void* dst, size_t dstCapacity)
+                          const void* __sized_by(srcSize) src, size_t srcSize,
+                          void* ZSTD_NULLABLE __sized_by_or_null(dstCapacity) dst, size_t dstCapacity)
 {
     dctx->isFrameDecompression = 0;
     return ZSTD_decodeLiteralsBlock(dctx, src, srcSize, dst, dstCapacity, not_streaming);
@@ -484,10 +485,9 @@ static const ZSTD_seqSymbol ML_defaultDTable[(1<<ML_DEFAULTNORMLOG)+1] = {
 };   /* ML_defaultDTable */
 
 
-static void ZSTD_buildSeqTable_rle(ZSTD_seqSymbol* dt, U32 baseValue, U8 nbAddBits)
+static void ZSTD_buildSeqTable_rle(ZSTD_seqSymbol* __counted_by(SEQSYMBOL_TABLE_SIZE(0)) dt, U32 baseValue, U8 nbAddBits)
 {
-    void* ptr = dt;
-    ZSTD_seqSymbol_header* const DTableH = (ZSTD_seqSymbol_header*)ptr;
+    ZSTD_seqSymbol_header* const DTableH = (ZSTD_seqSymbol_header*)dt;
     ZSTD_seqSymbol* const cell = dt + 1;
 
     DTableH->tableLog = 0;
@@ -506,16 +506,16 @@ static void ZSTD_buildSeqTable_rle(ZSTD_seqSymbol* dt, U32 baseValue, U8 nbAddBi
  * cannot fail if input is valid =>
  * all inputs are presumed validated at this stage */
 FORCE_INLINE_TEMPLATE
-void ZSTD_buildFSETable_body(ZSTD_seqSymbol* dt,
-            const short* normalizedCounter, unsigned maxSymbolValue,
-            const U32* baseValue, const U8* nbAdditionalBits,
-            unsigned tableLog, void* wksp, size_t wkspSize)
+void ZSTD_buildFSETable_body(ZSTD_seqSymbol* __counted_by(SEQSYMBOL_TABLE_SIZE(tableLog)) dt,
+            const short* __counted_by(maxSymbolValue + 1) normalizedCounter, unsigned maxSymbolValue,
+            const U32* __counted_by(maxSymbolValue + 1) baseValue, const U8* __counted_by(maxSymbolValue + 1) nbAdditionalBits,
+            unsigned tableLog, void* __sized_by(wkspSize) wksp, size_t wkspSize)
 {
     ZSTD_seqSymbol* const tableDecode = dt+1;
     U32 const maxSV1 = maxSymbolValue + 1;
     U32 const tableSize = 1 << tableLog;
 
-    U16* symbolNext = (U16*)wksp;
+    U16* symbolNext = (U16*)MEM_u32s(wksp, wkspSize);
     BYTE* spread = (BYTE*)(symbolNext + MaxSeq + 1);
     U32 highThreshold = tableSize - 1;
 
@@ -627,20 +627,20 @@ void ZSTD_buildFSETable_body(ZSTD_seqSymbol* dt,
 }
 
 /* Avoids the FORCE_INLINE of the _body() function. */
-static void ZSTD_buildFSETable_body_default(ZSTD_seqSymbol* dt,
-            const short* normalizedCounter, unsigned maxSymbolValue,
-            const U32* baseValue, const U8* nbAdditionalBits,
-            unsigned tableLog, void* wksp, size_t wkspSize)
+static void ZSTD_buildFSETable_body_default(ZSTD_seqSymbol* __counted_by(SEQSYMBOL_TABLE_SIZE(tableLog)) dt,
+            const short* __counted_by(maxSymbolValue + 1) normalizedCounter, unsigned maxSymbolValue,
+            const U32* __counted_by(maxSymbolValue + 1) baseValue, const U8* __counted_by(maxSymbolValue + 1) nbAdditionalBits,
+            unsigned tableLog, void* __sized_by(wkspSize) wksp, size_t wkspSize)
 {
     ZSTD_buildFSETable_body(dt, normalizedCounter, maxSymbolValue,
             baseValue, nbAdditionalBits, tableLog, wksp, wkspSize);
 }
 
 #if DYNAMIC_BMI2
-BMI2_TARGET_ATTRIBUTE static void ZSTD_buildFSETable_body_bmi2(ZSTD_seqSymbol* dt,
-            const short* normalizedCounter, unsigned maxSymbolValue,
-            const U32* baseValue, const U8* nbAdditionalBits,
-            unsigned tableLog, void* wksp, size_t wkspSize)
+BMI2_TARGET_ATTRIBUTE static void ZSTD_buildFSETable_body_bmi2(ZSTD_seqSymbol* __counted_by(SEQSYMBOL_TABLE_SIZE(tableLog)) dt,
+            const short* __counted_by(maxSymbolValue + 1) normalizedCounter, unsigned maxSymbolValue,
+            const U32* __counted_by(maxSymbolValue + 1) baseValue, const U8* __counted_by(maxSymbolValue + 1) nbAdditionalBits,
+            unsigned tableLog, void* __sized_by(wkspSize) wksp, size_t wkspSize)
 {
     ZSTD_buildFSETable_body(dt, normalizedCounter, maxSymbolValue,
             baseValue, nbAdditionalBits, tableLog, wksp, wkspSize);
@@ -649,10 +649,10 @@ BMI2_TARGET_ATTRIBUTE static void ZSTD_buildFSETable_body_bmi2(ZSTD_seqSymbol* d
 #define ZSTD_buildFSETable_body_bmi2 ZSTD_buildFSETable_body_default
 #endif
 
-void ZSTD_buildFSETable(ZSTD_seqSymbol* dt,
-            const short* normalizedCounter, unsigned maxSymbolValue,
-            const U32* baseValue, const U8* nbAdditionalBits,
-            unsigned tableLog, void* wksp, size_t wkspSize, int bmi2)
+void ZSTD_buildFSETable(ZSTD_seqSymbol* __counted_by(SEQSYMBOL_TABLE_SIZE(tableLog)) dt,
+            const short* __counted_by(maxSymbolValue + 1) normalizedCounter, unsigned maxSymbolValue,
+            const U32* __counted_by(maxSymbolValue + 1) baseValue, const U8* __counted_by(maxSymbolValue + 1) nbAdditionalBits,
+            unsigned tableLog, void* __sized_by(wkspSize) wksp, size_t wkspSize, int bmi2)
 {
     if (ZSTD_USE_BMI2(bmi2)) {
         ZSTD_buildFSETable_body_bmi2(dt, normalizedCounter, maxSymbolValue,
@@ -668,20 +668,20 @@ void ZSTD_buildFSETable(ZSTD_seqSymbol* dt,
 /*! ZSTD_buildSeqTable() :
  * @return : nb bytes read from src,
  *           or an error code if it fails */
-static size_t ZSTD_buildSeqTable(ZSTD_seqSymbol* DTableSpace, const ZSTD_seqSymbol** DTablePtr,
+static size_t ZSTD_buildSeqTable(ZSTD_seqSymbol* __bidi_indexable DTableSpace, const ZSTD_seqSymbol* __bidi_indexable* DTablePtr,
                                  SymbolEncodingType_e type, unsigned max, U32 maxLog,
-                                 const void* src, size_t srcSize,
-                                 const U32* baseValue, const U8* nbAdditionalBits,
-                                 const ZSTD_seqSymbol* defaultTable, U32 flagRepeatTable,
-                                 int ddictIsCold, int nbSeq, U32* wksp, size_t wkspSize,
+                                 const void* __sized_by(srcSize) src, size_t srcSize,
+                                 const U32* __bidi_indexable baseValue, const U8* __bidi_indexable nbAdditionalBits,
+                                 const ZSTD_seqSymbol* __bidi_indexable defaultTable, U32 flagRepeatTable,
+                                 int ddictIsCold, int nbSeq, U32* __counted_by(wkspSize / sizeof(U32)) wksp, size_t wkspSize,
                                  int bmi2)
 {
     switch(type)
     {
     case set_rle :
         RETURN_ERROR_IF(!srcSize, srcSize_wrong, "");
-        RETURN_ERROR_IF((*(const BYTE*)src) > max, corruption_detected, "");
-        {   U32 const symbol = *(const BYTE*)src;
+        RETURN_ERROR_IF(MEM_cbytes(src, srcSize)[0] > max, corruption_detected, "");
+        {   U32 const symbol = MEM_cbytes(src, srcSize)[0];
             U32 const baseline = baseValue[symbol];
             U8 const nbBits = nbAdditionalBits[symbol];
             ZSTD_buildSeqTable_rle(DTableSpace, baseline, nbBits);
@@ -695,7 +695,7 @@ static size_t ZSTD_buildSeqTable(ZSTD_seqSymbol* DTableSpace, const ZSTD_seqSymb
         RETURN_ERROR_IF(!flagRepeatTable, corruption_detected, "");
         /* prefetch FSE table if used */
         if (ddictIsCold && (nbSeq > 24 /* heuristic */)) {
-            const void* const pStart = *DTablePtr;
+            const ZSTD_seqSymbol* const pStart = *DTablePtr;
             size_t const pSize = sizeof(ZSTD_seqSymbol) * (SEQSYMBOL_TABLE_SIZE(maxLog));
             PREFETCH_AREA(pStart, pSize);
         }
@@ -703,7 +703,7 @@ static size_t ZSTD_buildSeqTable(ZSTD_seqSymbol* DTableSpace, const ZSTD_seqSymb
     case set_compressed :
         {   unsigned tableLog;
             S16 norm[MaxSeq+1];
-            size_t const headerSize = FSE_readNCount(norm, &max, &tableLog, src, srcSize);
+            size_t const headerSize = FSE_readNCount_bounded(norm, MaxSeq+1, &max, &tableLog, src, srcSize, /* bmi2 */ 0);
             RETURN_ERROR_IF(FSE_isError(headerSize), corruption_detected, "");
             RETURN_ERROR_IF(tableLog > maxLog, corruption_detected, "");
             ZSTD_buildFSETable(DTableSpace, norm, max, baseValue, nbAdditionalBits, tableLog, wksp, wkspSize, bmi2);
@@ -717,9 +717,9 @@ static size_t ZSTD_buildSeqTable(ZSTD_seqSymbol* DTableSpace, const ZSTD_seqSymb
 }
 
 size_t ZSTD_decodeSeqHeaders(ZSTD_DCtx* dctx, int* nbSeqPtr,
-                             const void* src, size_t srcSize)
+                             const void* __sized_by(srcSize) src, size_t srcSize)
 {
-    const BYTE* const istart = (const BYTE*)src;
+    const BYTE* const istart = MEM_cbytes(src, srcSize);
     const BYTE* const iend = istart + srcSize;
     const BYTE* ip = istart;
     int nbSeq;
@@ -810,7 +810,7 @@ typedef struct {
 
 typedef struct {
     size_t state;
-    const ZSTD_seqSymbol* table;
+    const ZSTD_seqSymbol* __bidi_indexable table;
 } ZSTD_fseState;
 
 typedef struct {
@@ -828,7 +828,7 @@ typedef struct {
  *  Precondition: *ip <= *op
  *  Postcondition: *op - *op >= 8
  */
-HINT_INLINE void ZSTD_overlapCopy8(BYTE** op, BYTE const** ip, size_t offset)
+HINT_INLINE void ZSTD_overlapCopy8(BYTE* __bidi_indexable* op, BYTE const* __bidi_indexable* ip, size_t offset)
 {
     assert(*ip <= *op);
     if (offset < 8) {
@@ -863,10 +863,10 @@ HINT_INLINE void ZSTD_overlapCopy8(BYTE** op, BYTE const** ip, size_t offset)
  *           The src buffer must be before the dst buffer.
  */
 static void
-ZSTD_safecopy(BYTE* op, const BYTE* const oend_w, BYTE const* ip, size_t length, ZSTD_overlap_e ovtype)
+ZSTD_safecopy(BYTE* __bidi_indexable op, const BYTE* __bidi_indexable const oend_w, BYTE const* __bidi_indexable ip, size_t length, ZSTD_overlap_e ovtype)
 {
     ptrdiff_t const diff = op - ip;
-    BYTE* const oend = op + length;
+    BYTE* __bidi_indexable const oend = op + length;
 
     assert((ovtype == ZSTD_no_overlap && (diff <= -8 || diff >= 8 || op >= oend_w)) ||
            (ovtype == ZSTD_overlap_src_before_dst && diff >= 0));
@@ -905,10 +905,10 @@ ZSTD_safecopy(BYTE* op, const BYTE* const oend_w, BYTE const* ip, size_t length,
 /* ZSTD_safecopyDstBeforeSrc():
  * This version allows overlap with dst before src, or handles the non-overlap case with dst after src
  * Kept separate from more common ZSTD_safecopy case to avoid performance impact to the safecopy common case */
-static void ZSTD_safecopyDstBeforeSrc(BYTE* op, const BYTE* ip, size_t length)
+static void ZSTD_safecopyDstBeforeSrc(BYTE* __bidi_indexable op, const BYTE* __bidi_indexable ip, size_t length)
 {
     ptrdiff_t const diff = op - ip;
-    BYTE* const oend = op + length;
+    BYTE* __bidi_indexable const oend = op + length;
 
     if (length < 8 || diff > -8) {
         /* Handle short lengths, close overlaps, and dst not before src. */
@@ -939,16 +939,16 @@ static void ZSTD_safecopyDstBeforeSrc(BYTE* op, const BYTE* ip, size_t length)
  */
 FORCE_NOINLINE
 ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
-size_t ZSTD_execSequenceEnd(BYTE* op,
-    BYTE* const oend, seq_t sequence,
-    const BYTE** litPtr, const BYTE* const litLimit,
-    const BYTE* const prefixStart, const BYTE* const virtualStart, const BYTE* const dictEnd)
+size_t ZSTD_execSequenceEnd(BYTE* __bidi_indexable op,
+    BYTE* __bidi_indexable const oend, seq_t sequence,
+    const BYTE* __bidi_indexable* litPtr, const BYTE* __bidi_indexable const litLimit,
+    const BYTE* __bidi_indexable const prefixStart, const BYTE* __bidi_indexable const virtualStart, const BYTE* __bidi_indexable const dictEnd)
 {
-    BYTE* const oLitEnd = op + sequence.litLength;
+    BYTE* __bidi_indexable const oLitEnd = op + sequence.litLength;
     size_t const sequenceLength = sequence.litLength + sequence.matchLength;
-    const BYTE* const iLitEnd = *litPtr + sequence.litLength;
-    const BYTE* match = oLitEnd - sequence.offset;
-    BYTE* const oend_w = oend - WILDCOPY_OVERLENGTH;
+    const BYTE* __bidi_indexable const iLitEnd = *litPtr + sequence.litLength;
+    const BYTE* __bidi_indexable match = oLitEnd - sequence.offset;
+    BYTE* __bidi_indexable const oend_w = oend - WILDCOPY_OVERLENGTH;
 
     /* bounds checks : careful of address space overflow in 32-bit mode */
     RETURN_ERROR_IF(sequenceLength > (size_t)(oend - op), dstSize_tooSmall, "last match must fit within dstBuffer");
@@ -987,15 +987,15 @@ size_t ZSTD_execSequenceEnd(BYTE* op,
  */
 FORCE_NOINLINE
 ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
-size_t ZSTD_execSequenceEndSplitLitBuffer(BYTE* op,
-    BYTE* const oend, const BYTE* const oend_w, seq_t sequence,
-    const BYTE** litPtr, const BYTE* const litLimit,
-    const BYTE* const prefixStart, const BYTE* const virtualStart, const BYTE* const dictEnd)
+size_t ZSTD_execSequenceEndSplitLitBuffer(BYTE* __bidi_indexable op,
+    BYTE* __bidi_indexable const oend, const BYTE* __bidi_indexable const oend_w, seq_t sequence,
+    const BYTE* __bidi_indexable* litPtr, const BYTE* __bidi_indexable const litLimit,
+    const BYTE* __bidi_indexable const prefixStart, const BYTE* __bidi_indexable const virtualStart, const BYTE* __bidi_indexable const dictEnd)
 {
-    BYTE* const oLitEnd = op + sequence.litLength;
+    BYTE* __bidi_indexable const oLitEnd = op + sequence.litLength;
     size_t const sequenceLength = sequence.litLength + sequence.matchLength;
-    const BYTE* const iLitEnd = *litPtr + sequence.litLength;
-    const BYTE* match = oLitEnd - sequence.offset;
+    const BYTE* __bidi_indexable const iLitEnd = *litPtr + sequence.litLength;
+    const BYTE* __bidi_indexable match = oLitEnd - sequence.offset;
 
 
     /* bounds checks : careful of address space overflow in 32-bit mode */
@@ -1036,17 +1036,17 @@ size_t ZSTD_execSequenceEndSplitLitBuffer(BYTE* op,
 
 HINT_INLINE
 ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
-size_t ZSTD_execSequence(BYTE* op,
-    BYTE* const oend, seq_t sequence,
-    const BYTE** litPtr, const BYTE* const litLimit,
-    const BYTE* const prefixStart, const BYTE* const virtualStart, const BYTE* const dictEnd)
+size_t ZSTD_execSequence(BYTE* __bidi_indexable op,
+    BYTE* __bidi_indexable const oend, seq_t sequence,
+    const BYTE* __bidi_indexable* litPtr, const BYTE* __bidi_indexable const litLimit,
+    const BYTE* __bidi_indexable const prefixStart, const BYTE* __bidi_indexable const virtualStart, const BYTE* __bidi_indexable const dictEnd)
 {
-    BYTE* const oLitEnd = op + sequence.litLength;
+    BYTE* __bidi_indexable const oLitEnd = op + sequence.litLength;
     size_t const sequenceLength = sequence.litLength + sequence.matchLength;
-    BYTE* const oMatchEnd = op + sequenceLength;   /* risk : address space overflow (32-bits) */
-    BYTE* const oend_w = oend - WILDCOPY_OVERLENGTH;   /* risk : address space underflow on oend=NULL */
-    const BYTE* const iLitEnd = *litPtr + sequence.litLength;
-    const BYTE* match = oLitEnd - sequence.offset;
+    BYTE* __bidi_indexable const oMatchEnd = op + sequenceLength;   /* risk : address space overflow (32-bits) */
+    BYTE* __bidi_indexable const oend_w = oend - WILDCOPY_OVERLENGTH;   /* risk : address space underflow on oend=NULL */
+    const BYTE* __bidi_indexable const iLitEnd = *litPtr + sequence.litLength;
+    const BYTE* __bidi_indexable match = oLitEnd - sequence.offset;
 
     assert(op != NULL /* Precondition */);
     assert(oend_w < oend /* No underflow */);
@@ -1135,16 +1135,16 @@ size_t ZSTD_execSequence(BYTE* op,
 
 HINT_INLINE
 ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
-size_t ZSTD_execSequenceSplitLitBuffer(BYTE* op,
-    BYTE* const oend, const BYTE* const oend_w, seq_t sequence,
-    const BYTE** litPtr, const BYTE* const litLimit,
-    const BYTE* const prefixStart, const BYTE* const virtualStart, const BYTE* const dictEnd)
+size_t ZSTD_execSequenceSplitLitBuffer(BYTE* __bidi_indexable op,
+    BYTE* __bidi_indexable const oend, const BYTE* __bidi_indexable const oend_w, seq_t sequence,
+    const BYTE* __bidi_indexable* litPtr, const BYTE* __bidi_indexable const litLimit,
+    const BYTE* __bidi_indexable const prefixStart, const BYTE* __bidi_indexable const virtualStart, const BYTE* __bidi_indexable const dictEnd)
 {
-    BYTE* const oLitEnd = op + sequence.litLength;
+    BYTE* __bidi_indexable const oLitEnd = op + sequence.litLength;
     size_t const sequenceLength = sequence.litLength + sequence.matchLength;
-    BYTE* const oMatchEnd = op + sequenceLength;   /* risk : address space overflow (32-bits) */
-    const BYTE* const iLitEnd = *litPtr + sequence.litLength;
-    const BYTE* match = oLitEnd - sequence.offset;
+    BYTE* __bidi_indexable const oMatchEnd = op + sequenceLength;   /* risk : address space overflow (32-bits) */
+    const BYTE* __bidi_indexable const iLitEnd = *litPtr + sequence.litLength;
+    const BYTE* __bidi_indexable match = oLitEnd - sequence.offset;
 
     assert(op != NULL /* Precondition */);
     assert(oend_w < oend /* No underflow */);
@@ -1227,10 +1227,9 @@ size_t ZSTD_execSequenceSplitLitBuffer(BYTE* op,
 
 
 static void
-ZSTD_initFseState(ZSTD_fseState* DStatePtr, BIT_DStream_t* bitD, const ZSTD_seqSymbol* dt)
+ZSTD_initFseState(ZSTD_fseState* DStatePtr, BIT_DStream_t* bitD, const ZSTD_seqSymbol* __bidi_indexable dt)
 {
-    const void* ptr = dt;
-    const ZSTD_seqSymbol_header* const DTableH = (const ZSTD_seqSymbol_header*)ptr;
+    const ZSTD_seqSymbol_header* const DTableH = (const ZSTD_seqSymbol_header*)dt;
     DStatePtr->state = BIT_readBits(bitD, DTableH->tableLog);
     DEBUGLOG(6, "ZSTD_initFseState : val=%u using %u bits",
                 (U32)DStatePtr->state, DTableH->tableLog);
@@ -1518,21 +1517,58 @@ static void ZSTD_assertValidSequence(
 #ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG
 
 
+/* Safe C: matches read back into earlier output and into the external dictionary,
+ * neither of which is inside the dst this call was given. These two give the
+ * decoder one bounded pointer for each window, made once per block.
+ * ZSTD_outWithHistory() : dst, whose bytes back to prefixStart are earlier output
+ * of the same frame, as one pointer whose bounds start at prefixStart.
+ * ZSTD_dictEndWithHistory() : dictEnd, with bounds over the external dictionary
+ * segment [dictEnd - (prefixStart - virtualStart), dictEnd).
+ * Trusted: ZSTD_checkContinuity() keeps prefixStart only while each dst starts
+ * where the previous output ended, and sets dictEnd and virtualStart together from
+ * the previous segment (earlier output, or the dictionary content that
+ * ZSTD_refDictContent() installs); zstd's API asks the caller to keep both in place.
+ * Other compilers: the pointers themselves. */
+#if defined(__SAFE_C__)
+ZSTD_SAFEC_TRUSTED static BYTE* __bidi_indexable
+ZSTD_outWithHistory(const BYTE* __bidi_indexable prefixStart, BYTE* __counted_by(size) dst, size_t size)
+{
+    size_t histSize;
+    if (prefixStart > dst || prefixStart == NULL) return dst;   /* no history in this buffer */
+    histSize = (size_t)(dst - prefixStart);
+    return __unsafe_forge_bidi_indexable(BYTE*, (BYTE*)prefixStart, histSize + size) + histSize;
+}
+ZSTD_SAFEC_TRUSTED static const BYTE* __bidi_indexable
+ZSTD_dictEndWithHistory(ZSTD_DCtx const* dctx)
+{
+    size_t const dictSize = (size_t)(dctx->prefixStart - dctx->virtualStart);
+    if (dctx->dictEnd == NULL) return dctx->dictEnd;
+    return __unsafe_forge_bidi_indexable(const BYTE*, dctx->dictEnd - dictSize, dictSize) + dictSize;
+}
+/* the start of the history, as a pointer within out's bounds */
+#  define ZSTD_PREFIX_IN(out, dst, prefixStart) ((out) - ((dst) - (prefixStart)))
+#else
+#  define ZSTD_outWithHistory(prefixStart, dst, size) (dst)
+#  define ZSTD_dictEndWithHistory(dctx) ((dctx)->dictEnd)
+#  define ZSTD_PREFIX_IN(out, dst, prefixStart) (prefixStart)
+#endif
+
 FORCE_INLINE_TEMPLATE size_t
 DONT_VECTORIZE
 ZSTD_decompressSequences_bodySplitLitBuffer( ZSTD_DCtx* dctx,
-                               void* dst, size_t maxDstSize,
-                         const void* seqStart, size_t seqSize, int nbSeq,
+                               void* ZSTD_NULLABLE __sized_by_or_null(maxDstSize) dst, size_t maxDstSize,
+                         const void* __sized_by(seqSize) seqStart, size_t seqSize, int nbSeq,
                          const ZSTD_longOffset_e isLongOffset)
 {
-    BYTE* const ostart = (BYTE*)dst;
-    BYTE* const oend = (BYTE*)ZSTD_maybeNullPtrAdd(ostart, (ptrdiff_t)maxDstSize);
+    BYTE* const dstStart = MEM_bytes(dst, maxDstSize);
+    BYTE* const oend = ZSTD_BYTES_END(dstStart, maxDstSize);
+    BYTE* const ostart = ZSTD_outWithHistory(dctx->prefixStart, dstStart, maxDstSize);
     BYTE* op = ostart;
     const BYTE* litPtr = dctx->litPtr;
     const BYTE* litBufferEnd = dctx->litBufferEnd;
-    const BYTE* const prefixStart = (const BYTE*) (dctx->prefixStart);
-    const BYTE* const vBase = (const BYTE*) (dctx->virtualStart);
-    const BYTE* const dictEnd = (const BYTE*) (dctx->dictEnd);
+    const BYTE* const prefixStart = ZSTD_PREFIX_IN(ostart, dstStart, dctx->prefixStart);
+    const BYTE* const vBase = dctx->virtualStart;
+    const BYTE* const dictEnd = ZSTD_dictEndWithHistory(dctx);
     DEBUGLOG(5, "ZSTD_decompressSequences_bodySplitLitBuffer (%i seqs)", nbSeq);
 
     /* Literals are split between internal buffer & output buffer */
@@ -1732,20 +1768,22 @@ ZSTD_decompressSequences_bodySplitLitBuffer( ZSTD_DCtx* dctx,
 FORCE_INLINE_TEMPLATE size_t
 DONT_VECTORIZE
 ZSTD_decompressSequences_body(ZSTD_DCtx* dctx,
-    void* dst, size_t maxDstSize,
-    const void* seqStart, size_t seqSize, int nbSeq,
+    void* ZSTD_NULLABLE __sized_by_or_null(maxDstSize) dst, size_t maxDstSize,
+    const void* __sized_by(seqSize) seqStart, size_t seqSize, int nbSeq,
     const ZSTD_longOffset_e isLongOffset)
 {
-    BYTE* const ostart = (BYTE*)dst;
+    BYTE* const dstStart = MEM_bytes(dst, maxDstSize);
     BYTE* const oend = (dctx->litBufferLocation == ZSTD_not_in_dst) ?
-                        (BYTE*)ZSTD_maybeNullPtrAdd(ostart, (ptrdiff_t)maxDstSize) :
+                        ZSTD_BYTES_END(dstStart, maxDstSize) :
                         dctx->litBuffer;
+    /* Safe C: when the literals are in dst after the output, op's bounds end where they start */
+    BYTE* const ostart = ZSTD_outWithHistory(dctx->prefixStart, dstStart, (size_t)(oend - dstStart));
     BYTE* op = ostart;
     const BYTE* litPtr = dctx->litPtr;
     const BYTE* const litEnd = litPtr + dctx->litSize;
-    const BYTE* const prefixStart = (const BYTE*)(dctx->prefixStart);
-    const BYTE* const vBase = (const BYTE*)(dctx->virtualStart);
-    const BYTE* const dictEnd = (const BYTE*)(dctx->dictEnd);
+    const BYTE* const prefixStart = ZSTD_PREFIX_IN(ostart, dstStart, dctx->prefixStart);
+    const BYTE* const vBase = dctx->virtualStart;
+    const BYTE* const dictEnd = ZSTD_dictEndWithHistory(dctx);
     DEBUGLOG(5, "ZSTD_decompressSequences_body: nbSeq = %d", nbSeq);
 
     /* Regen sequences */
@@ -1810,8 +1848,8 @@ ZSTD_decompressSequences_body(ZSTD_DCtx* dctx,
 
 static size_t
 ZSTD_decompressSequences_default(ZSTD_DCtx* dctx,
-                                 void* dst, size_t maxDstSize,
-                           const void* seqStart, size_t seqSize, int nbSeq,
+                                 void* ZSTD_NULLABLE __sized_by_or_null(maxDstSize) dst, size_t maxDstSize,
+                           const void* __sized_by(seqSize) seqStart, size_t seqSize, int nbSeq,
                            const ZSTD_longOffset_e isLongOffset)
 {
     return ZSTD_decompressSequences_body(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
@@ -1819,8 +1857,8 @@ ZSTD_decompressSequences_default(ZSTD_DCtx* dctx,
 
 static size_t
 ZSTD_decompressSequencesSplitLitBuffer_default(ZSTD_DCtx* dctx,
-                                               void* dst, size_t maxDstSize,
-                                         const void* seqStart, size_t seqSize, int nbSeq,
+                                               void* ZSTD_NULLABLE __sized_by_or_null(maxDstSize) dst, size_t maxDstSize,
+                                         const void* __sized_by(seqSize) seqStart, size_t seqSize, int nbSeq,
                                          const ZSTD_longOffset_e isLongOffset)
 {
     return ZSTD_decompressSequences_bodySplitLitBuffer(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
@@ -1832,14 +1870,19 @@ ZSTD_decompressSequencesSplitLitBuffer_default(ZSTD_DCtx* dctx,
 FORCE_INLINE_TEMPLATE
 
 size_t ZSTD_prefetchMatch(size_t prefetchPos, seq_t const sequence,
-                   const BYTE* const prefixStart, const BYTE* const dictEnd)
+                   const BYTE* __bidi_indexable const prefixStart, const BYTE* __bidi_indexable const dictEnd)
 {
     prefetchPos += sequence.litLength;
     {   const BYTE* const matchBase = (sequence.offset > prefetchPos) ? dictEnd : prefixStart;
         /* note : this operation can overflow when seq.offset is really too large, which can only happen when input is corrupted.
          * No consequence though : memory address is only used for prefetching, not for dereferencing */
+#if defined(__SAFE_C__)   /* an address only: prefetching any address is safe, and Safe C does not check it */
+        const BYTE* const match = matchBase + prefetchPos - sequence.offset;
+        PREFETCH_L1(match); PREFETCH_L1(match + CACHELINE_SIZE);
+#else
         const BYTE* const match = (const BYTE*)ZSTD_wrappedPtrSub(ZSTD_wrappedPtrAdd(matchBase, (ptrdiff_t)prefetchPos), (ptrdiff_t)sequence.offset);
-        PREFETCH_L1(match); PREFETCH_L1(ZSTD_wrappedPtrAdd(match, CACHELINE_SIZE));   /* note : it's safe to invoke PREFETCH() on any memory address, including invalid ones */
+        PREFETCH_L1(match); PREFETCH_L1(ZSTD_wrappedPtrAdd(match, CACHELINE_SIZE));
+#endif   /* note : it's safe to invoke PREFETCH() on any memory address, including invalid ones */
     }
     return prefetchPos + sequence.matchLength;
 }
@@ -1851,20 +1894,21 @@ size_t ZSTD_prefetchMatch(size_t prefetchPos, seq_t const sequence,
 FORCE_INLINE_TEMPLATE size_t
 ZSTD_decompressSequencesLong_body(
                                ZSTD_DCtx* dctx,
-                               void* dst, size_t maxDstSize,
-                         const void* seqStart, size_t seqSize, int nbSeq,
+                               void* ZSTD_NULLABLE __sized_by_or_null(maxDstSize) dst, size_t maxDstSize,
+                         const void* __sized_by(seqSize) seqStart, size_t seqSize, int nbSeq,
                          const ZSTD_longOffset_e isLongOffset)
 {
-    BYTE* const ostart = (BYTE*)dst;
+    BYTE* const dstStart = MEM_bytes(dst, maxDstSize);
     BYTE* const oend = (dctx->litBufferLocation == ZSTD_in_dst) ?
                         dctx->litBuffer :
-                        (BYTE*)ZSTD_maybeNullPtrAdd(ostart, (ptrdiff_t)maxDstSize);
+                        ZSTD_BYTES_END(dstStart, maxDstSize);
+    BYTE* const ostart = ZSTD_outWithHistory(dctx->prefixStart, dstStart, (size_t)(oend - dstStart));
     BYTE* op = ostart;
     const BYTE* litPtr = dctx->litPtr;
     const BYTE* litBufferEnd = dctx->litBufferEnd;
-    const BYTE* const prefixStart = (const BYTE*) (dctx->prefixStart);
-    const BYTE* const dictStart = (const BYTE*) (dctx->virtualStart);
-    const BYTE* const dictEnd = (const BYTE*) (dctx->dictEnd);
+    const BYTE* const prefixStart = ZSTD_PREFIX_IN(ostart, dstStart, dctx->prefixStart);
+    const BYTE* const dictStart = dctx->virtualStart;
+    const BYTE* const dictEnd = ZSTD_dictEndWithHistory(dctx);
 
     /* Regen sequences */
     if (nbSeq) {
@@ -2010,8 +2054,8 @@ ZSTD_decompressSequencesLong_body(
 
 static size_t
 ZSTD_decompressSequencesLong_default(ZSTD_DCtx* dctx,
-                                 void* dst, size_t maxDstSize,
-                           const void* seqStart, size_t seqSize, int nbSeq,
+                                 void* ZSTD_NULLABLE __sized_by_or_null(maxDstSize) dst, size_t maxDstSize,
+                           const void* __sized_by(seqSize) seqStart, size_t seqSize, int nbSeq,
                            const ZSTD_longOffset_e isLongOffset)
 {
     return ZSTD_decompressSequencesLong_body(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
@@ -2026,8 +2070,8 @@ ZSTD_decompressSequencesLong_default(ZSTD_DCtx* dctx,
 static BMI2_TARGET_ATTRIBUTE size_t
 DONT_VECTORIZE
 ZSTD_decompressSequences_bmi2(ZSTD_DCtx* dctx,
-                                 void* dst, size_t maxDstSize,
-                           const void* seqStart, size_t seqSize, int nbSeq,
+                                 void* ZSTD_NULLABLE __sized_by_or_null(maxDstSize) dst, size_t maxDstSize,
+                           const void* __sized_by(seqSize) seqStart, size_t seqSize, int nbSeq,
                            const ZSTD_longOffset_e isLongOffset)
 {
     return ZSTD_decompressSequences_body(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
@@ -2035,8 +2079,8 @@ ZSTD_decompressSequences_bmi2(ZSTD_DCtx* dctx,
 static BMI2_TARGET_ATTRIBUTE size_t
 DONT_VECTORIZE
 ZSTD_decompressSequencesSplitLitBuffer_bmi2(ZSTD_DCtx* dctx,
-                                 void* dst, size_t maxDstSize,
-                           const void* seqStart, size_t seqSize, int nbSeq,
+                                 void* ZSTD_NULLABLE __sized_by_or_null(maxDstSize) dst, size_t maxDstSize,
+                           const void* __sized_by(seqSize) seqStart, size_t seqSize, int nbSeq,
                            const ZSTD_longOffset_e isLongOffset)
 {
     return ZSTD_decompressSequences_bodySplitLitBuffer(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
@@ -2046,8 +2090,8 @@ ZSTD_decompressSequencesSplitLitBuffer_bmi2(ZSTD_DCtx* dctx,
 #ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT
 static BMI2_TARGET_ATTRIBUTE size_t
 ZSTD_decompressSequencesLong_bmi2(ZSTD_DCtx* dctx,
-                                 void* dst, size_t maxDstSize,
-                           const void* seqStart, size_t seqSize, int nbSeq,
+                                 void* ZSTD_NULLABLE __sized_by_or_null(maxDstSize) dst, size_t maxDstSize,
+                           const void* __sized_by(seqSize) seqStart, size_t seqSize, int nbSeq,
                            const ZSTD_longOffset_e isLongOffset)
 {
     return ZSTD_decompressSequencesLong_body(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
@@ -2068,8 +2112,8 @@ ZSTD_decompressSequencesLong_bmi2(ZSTD_DCtx* dctx,
 
 #ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG
 static size_t
-ZSTD_decompressSequences(ZSTD_DCtx* dctx, void* dst, size_t maxDstSize,
-                   const void* seqStart, size_t seqSize, int nbSeq,
+ZSTD_decompressSequences(ZSTD_DCtx* dctx, void* ZSTD_NULLABLE __sized_by_or_null(maxDstSize) dst, size_t maxDstSize,
+                   const void* __sized_by(seqSize) seqStart, size_t seqSize, int nbSeq,
                    const ZSTD_longOffset_e isLongOffset)
 {
     DEBUGLOG(5, "ZSTD_decompressSequences");
@@ -2079,8 +2123,8 @@ ZSTD_decompressSequences(ZSTD_DCtx* dctx, void* dst, size_t maxDstSize,
     return ZSTD_decompressSequences_default(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
 }
 static size_t
-ZSTD_decompressSequencesSplitLitBuffer(ZSTD_DCtx* dctx, void* dst, size_t maxDstSize,
-                                 const void* seqStart, size_t seqSize, int nbSeq,
+ZSTD_decompressSequencesSplitLitBuffer(ZSTD_DCtx* dctx, void* ZSTD_NULLABLE __sized_by_or_null(maxDstSize) dst, size_t maxDstSize,
+                                 const void* __sized_by(seqSize) seqStart, size_t seqSize, int nbSeq,
                                  const ZSTD_longOffset_e isLongOffset)
 {
     DEBUGLOG(5, "ZSTD_decompressSequencesSplitLitBuffer");
@@ -2100,8 +2144,8 @@ ZSTD_decompressSequencesSplitLitBuffer(ZSTD_DCtx* dctx, void* dst, size_t maxDst
  * This function will try to mitigate main memory latency through the use of prefetching */
 static size_t
 ZSTD_decompressSequencesLong(ZSTD_DCtx* dctx,
-                             void* dst, size_t maxDstSize,
-                             const void* seqStart, size_t seqSize, int nbSeq,
+                             void* ZSTD_NULLABLE __sized_by_or_null(maxDstSize) dst, size_t maxDstSize,
+                             const void* __sized_by(seqSize) seqStart, size_t seqSize, int nbSeq,
                              const ZSTD_longOffset_e isLongOffset)
 {
     DEBUGLOG(5, "ZSTD_decompressSequencesLong");
@@ -2118,9 +2162,13 @@ ZSTD_decompressSequencesLong(ZSTD_DCtx* dctx,
  * both the prefix and the extDict. At @p op any offset larger than this
  * is invalid.
  */
-static size_t ZSTD_totalHistorySize(void* curPtr, const void* virtualStart)
+static size_t ZSTD_totalHistorySize(const BYTE* __bidi_indexable curPtr, const BYTE* __bidi_indexable virtualStart)
 {
-    return (size_t)ZSTD_wrappedPtrDiff((const BYTE*)curPtr, (const BYTE*)virtualStart);
+#if defined(__SAFE_C__)
+    return (size_t)(curPtr - virtualStart);   /* a difference of addresses, nothing is read */
+#else
+    return (size_t)ZSTD_wrappedPtrDiff(curPtr, virtualStart);
+#endif
 }
 
 typedef struct {
@@ -2135,15 +2183,14 @@ typedef struct {
  *           as well as the maximum number additional bits required.
  */
 static ZSTD_OffsetInfo
-ZSTD_getOffsetInfo(const ZSTD_seqSymbol* offTable, int nbSeq)
+ZSTD_getOffsetInfo(const ZSTD_seqSymbol* __bidi_indexable offTable, int nbSeq)
 {
     ZSTD_OffsetInfo info = {0, 0};
     /* If nbSeq == 0, then the offTable is uninitialized, but we have
      * no sequences, so both values should be 0.
      */
     if (nbSeq != 0) {
-        const void* ptr = offTable;
-        U32 const tableLog = ((const ZSTD_seqSymbol_header*)ptr)[0].tableLog;
+        U32 const tableLog = ((const ZSTD_seqSymbol_header*)offTable)[0].tableLog;
         const ZSTD_seqSymbol* table = offTable + 1;
         U32 const max = 1 << tableLog;
         U32 u;
@@ -2189,10 +2236,11 @@ static size_t ZSTD_maxShortOffset(void)
 
 size_t
 ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
-                              void* dst, size_t dstCapacity,
-                        const void* src, size_t srcSize, const streaming_operation streaming)
+                              void* ZSTD_NULLABLE __sized_by_or_null(dstCapacity) dst, size_t dstCapacity,
+                        const void* __sized_by(srcSize) src, size_t srcSize, const streaming_operation streaming)
 {   /* blockType == blockCompressed */
-    const BYTE* ip = (const BYTE*)src;
+    const BYTE* ip = MEM_cbytes(src, srcSize);
+    size_t ipSize = srcSize;
     DEBUGLOG(5, "ZSTD_decompressBlock_internal (cSize : %u)", (unsigned)srcSize);
 
     /* Note : the wording of the specification
@@ -2210,7 +2258,7 @@ ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
         DEBUGLOG(5, "ZSTD_decodeLiteralsBlock : cSize=%u, nbLiterals=%zu", (U32)litCSize, dctx->litSize);
         if (ZSTD_isError(litCSize)) return litCSize;
         ip += litCSize;
-        srcSize -= litCSize;
+        ipSize -= litCSize;
     }
 
     /* Build Decoding Tables */
@@ -2219,7 +2267,8 @@ ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
          * Additionally, take the min with dstCapacity to ensure that the totalHistorySize fits in a size_t.
          */
         size_t const blockSizeMax = MIN(dstCapacity, ZSTD_blockSizeMax(dctx));
-        size_t const totalHistorySize = ZSTD_totalHistorySize(ZSTD_maybeNullPtrAdd(dst, (ptrdiff_t)blockSizeMax), (BYTE const*)dctx->virtualStart);
+        BYTE* const blockEnd = ZSTD_BYTES_END(MEM_bytes(dst, dstCapacity), blockSizeMax);
+        size_t const totalHistorySize = ZSTD_totalHistorySize(blockEnd, dctx->virtualStart);
         /* isLongOffset must be true if there are long offsets.
          * Offsets are long if they are larger than ZSTD_maxShortOffset().
          * We don't expect that to be the case in 64-bit mode.
@@ -2246,10 +2295,10 @@ ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
         int usePrefetchDecoder = 1;
 #endif
         int nbSeq;
-        size_t const seqHSize = ZSTD_decodeSeqHeaders(dctx, &nbSeq, ip, srcSize);
+        size_t const seqHSize = ZSTD_decodeSeqHeaders(dctx, &nbSeq, ip, ipSize);
         if (ZSTD_isError(seqHSize)) return seqHSize;
         ip += seqHSize;
-        srcSize -= seqHSize;
+        ipSize -= seqHSize;
 
         RETURN_ERROR_IF((dst == NULL || dstCapacity == 0) && nbSeq > 0, dstSize_tooSmall, "NULL not handled");
         RETURN_ERROR_IF(MEM_64bits() && sizeof(size_t) == sizeof(void*) && (size_t)(-1) - (size_t)dst < (size_t)(1 << 20), dstSize_tooSmall,
@@ -2284,29 +2333,29 @@ ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
         {
 #endif
 #ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT
-            return ZSTD_decompressSequencesLong(dctx, dst, dstCapacity, ip, srcSize, nbSeq, isLongOffset);
+            return ZSTD_decompressSequencesLong(dctx, dst, dstCapacity, ip, ipSize, nbSeq, isLongOffset);
 #endif
         }
 
 #ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG
         /* else */
         if (dctx->litBufferLocation == ZSTD_split)
-            return ZSTD_decompressSequencesSplitLitBuffer(dctx, dst, dstCapacity, ip, srcSize, nbSeq, isLongOffset);
+            return ZSTD_decompressSequencesSplitLitBuffer(dctx, dst, dstCapacity, ip, ipSize, nbSeq, isLongOffset);
         else
-            return ZSTD_decompressSequences(dctx, dst, dstCapacity, ip, srcSize, nbSeq, isLongOffset);
+            return ZSTD_decompressSequences(dctx, dst, dstCapacity, ip, ipSize, nbSeq, isLongOffset);
 #endif
     }
 }
 
 
 ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
-void ZSTD_checkContinuity(ZSTD_DCtx* dctx, const void* dst, size_t dstSize)
+void ZSTD_checkContinuity(ZSTD_DCtx* dctx, const void* ZSTD_NULLABLE __sized_by_or_null(dstSize) dst, size_t dstSize)
 {
     if (dst != dctx->previousDstEnd && dstSize > 0) {   /* not contiguous */
         dctx->dictEnd = dctx->previousDstEnd;
-        dctx->virtualStart = (const char*)dst - ((const char*)(dctx->previousDstEnd) - (const char*)(dctx->prefixStart));
-        dctx->prefixStart = dst;
-        dctx->previousDstEnd = dst;
+        dctx->virtualStart = MEM_cbytes(dst, dstSize) - (dctx->previousDstEnd - dctx->prefixStart);
+        dctx->prefixStart = MEM_cbytes(dst, dstSize);
+        dctx->previousDstEnd = dctx->prefixStart;
     }
     /* The external dictionary and current prefix share the frame window.
      * As the prefix grows after a wrap, retaining a full external window
@@ -2316,34 +2365,34 @@ void ZSTD_checkContinuity(ZSTD_DCtx* dctx, const void* dst, size_t dstSize)
      * valid as long as a single byte of the dictionary is in the window.
      */
     if (dstSize > 0 && dctx->isFrameDecompression && dctx->decodedSize > 0 && dctx->decodedSize >= dctx->fParams.windowSize) {
-        size_t const prefixSize = (size_t)((const char*)dctx->previousDstEnd - (const char*)dctx->prefixStart);
-        size_t const extDictSize = (size_t)((const char*)dctx->prefixStart - (const char*)dctx->virtualStart);
+        size_t const prefixSize = (size_t)(dctx->previousDstEnd - dctx->prefixStart);
+        size_t const extDictSize = (size_t)(dctx->prefixStart - dctx->virtualStart);
         U64 const maxExtDictSize = prefixSize < dctx->fParams.windowSize ? dctx->fParams.windowSize - prefixSize : 0;
-        dctx->virtualStart = (const char*)dctx->prefixStart - (size_t)MIN((U64)extDictSize, maxExtDictSize);
+        dctx->virtualStart = dctx->prefixStart - (size_t)MIN((U64)extDictSize, maxExtDictSize);
     }
 }
 
 
 size_t ZSTD_decompressBlock_deprecated(ZSTD_DCtx* dctx,
-                                       void* dst, size_t dstCapacity,
-                                 const void* src, size_t srcSize)
+                                       void* ZSTD_NULLABLE __sized_by_or_null(dstCapacity) dst, size_t dstCapacity,
+                                 const void* ZSTD_NULLABLE __sized_by_or_null(srcSize) src, size_t srcSize)
 {
     size_t dSize;
     dctx->isFrameDecompression = 0;
     ZSTD_checkContinuity(dctx, dst, dstCapacity);
-    dSize = ZSTD_decompressBlock_internal(dctx, dst, dstCapacity, src, srcSize, not_streaming);
+    dSize = ZSTD_decompressBlock_internal(dctx, dst, dstCapacity, MEM_cbytes(src, srcSize), srcSize, not_streaming);
     FORWARD_IF_ERROR(dSize, "");
     /* No output means no new history; dst may be NULL. */
     if (dSize != 0)
-        dctx->previousDstEnd = (char*)dst + dSize;
+        dctx->previousDstEnd = MEM_cbytes(dst, dstCapacity) + dSize;
     return dSize;
 }
 
 
 /* NOTE: Must just wrap ZSTD_decompressBlock_deprecated() */
 size_t ZSTD_decompressBlock(ZSTD_DCtx* dctx,
-                            void* dst, size_t dstCapacity,
-                      const void* src, size_t srcSize)
+                            void* ZSTD_NULLABLE __sized_by_or_null(dstCapacity) dst, size_t dstCapacity,
+                      const void* ZSTD_NULLABLE __sized_by_or_null(srcSize) src, size_t srcSize)
 {
     return ZSTD_decompressBlock_deprecated(dctx, dst, dstCapacity, src, srcSize);
 }

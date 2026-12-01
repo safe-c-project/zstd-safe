@@ -431,6 +431,15 @@ void* ZSTD_maybeNullPtrAdd(void* ptr, ptrdiff_t add)
 }
 #endif /* !__SAFE_C__ */
 
+/* ZSTD_BYTES_END(p, n) : p + n for a byte pointer that may be NULL when n is 0 (where
+ * NULL + 0 is undefined). Safe C byte views are never null (MEM_bytes), so there it is
+ * plain addition, and the result keeps p's bounds. */
+#if defined(__SAFE_C__)
+#  define ZSTD_BYTES_END(p, n) ((p) + (n))
+#else
+#  define ZSTD_BYTES_END(p, n) ((BYTE*)ZSTD_maybeNullPtrAdd((p), (ptrdiff_t)(n)))
+#endif
+
 /* Issue #3240 reports an ASAN failure on an llvm-mingw build. Out of an
  * abundance of caution, disable our custom poisoning on mingw. */
 #ifdef __MINGW32__

@@ -152,6 +152,11 @@
  *   - DYNAMIC_BMI2 is enabled
  *   - BMI2 is supported at compile time
  */
+/* Safe C: the x86-64 Huffman loop reads HUF_DecompressFastArgs, whose wide pointers
+ * change its layout there; the C loop is used instead. */
+#if defined(__SAFE_C__) && !defined(ZSTD_DISABLE_ASM)
+# define ZSTD_DISABLE_ASM 1
+#endif
 #if !defined(ZSTD_DISABLE_ASM) &&                                 \
     ZSTD_ASM_SUPPORTED &&                                         \
     defined(__x86_64__) &&                                        \

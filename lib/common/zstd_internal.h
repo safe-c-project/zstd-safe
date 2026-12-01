@@ -253,11 +253,12 @@ void ZSTD_wildcopy(BYTE* __counted_by(length + WILDCOPY_OVERLENGTH) dst,
     }
 }
 
-MEM_STATIC size_t ZSTD_limitCopy(void* dst, size_t dstCapacity, const void* src, size_t srcSize)
+MEM_STATIC size_t ZSTD_limitCopy(void* ZSTD_NULLABLE __sized_by_or_null(dstCapacity) dst, size_t dstCapacity,
+                                  const void* ZSTD_NULLABLE __sized_by_or_null(srcSize) src, size_t srcSize)
 {
     size_t const length = MIN(dstCapacity, srcSize);
     if (length > 0) {
-        ZSTD_memcpy(dst, src, length);
+        ZSTD_memcpy(MEM_bytes(dst, dstCapacity), MEM_cbytes(src, srcSize), length);
     }
     return length;
 }
@@ -311,14 +312,14 @@ typedef struct {
 /*! ZSTD_getcBlockSize() :
  *  Provides the size of compressed block from block header `src` */
 /*  Used by: decompress, fullbench */
-size_t ZSTD_getcBlockSize(const void* src, size_t srcSize,
+size_t ZSTD_getcBlockSize(const void* __sized_by(srcSize) src, size_t srcSize,
                           blockProperties_t* bpPtr);
 
 /*! ZSTD_decodeSeqHeaders() :
  *  decode sequence header from src */
 /*  Used by: zstd_decompress_block, fullbench */
 size_t ZSTD_decodeSeqHeaders(ZSTD_DCtx* dctx, int* nbSeqPtr,
-                       const void* src, size_t srcSize);
+                       const void* __sized_by(srcSize) src, size_t srcSize);
 
 /**
  * @returns true iff the CPU supports dynamic BMI2 dispatch.

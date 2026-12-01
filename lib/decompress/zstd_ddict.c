@@ -34,8 +34,8 @@
 *  Types
 *********************************************************/
 struct ZSTD_DDict_s {
-    void* dictBuffer;
-    const void* dictContent;  /* complete dictionary, including any header */
+    void* ZSTD_NULLABLE dictBuffer;
+    const BYTE* ZSTD_NULLABLE __bidi_indexable dictContent;  /* complete dictionary, including any header; bounds: dictSize (Safe C) */
     size_t dictSize;
     size_t dictHeaderSize;    /* excluded from matchable history */
     ZSTD_entropyDTables_t entropy;
@@ -44,7 +44,7 @@ struct ZSTD_DDict_s {
     ZSTD_customMem cMem;
 };  /* typedef'd to ZSTD_DDict within "zstd.h" */
 
-const void* ZSTD_DDict_dictContent(const ZSTD_DDict* ddict)
+const BYTE* ZSTD_NULLABLE __bidi_indexable ZSTD_DDict_dictContent(const ZSTD_DDict* ddict)
 {
     assert(ddict != NULL);
     return ddict->dictContent;
@@ -58,20 +58,20 @@ size_t ZSTD_DDict_dictSize(const ZSTD_DDict* ddict)
 
 void ZSTD_copyDDictParameters(ZSTD_DCtx* dctx, const ZSTD_DDict* ddict)
 {
-    const void* content;
+    const BYTE* const dictContent = ddict->dictContent;
     DEBUGLOG(4, "ZSTD_copyDDictParameters");
     assert(dctx != NULL);
     assert(ddict != NULL);
-    content = ddict->dictHeaderSize != 0
-            ? (const BYTE*)ddict->dictContent + ddict->dictHeaderSize
-            : ddict->dictContent;
     dctx->dictID = ddict->dictID;
-    dctx->prefixStart = content;
-    dctx->virtualStart = content;
-    /* An empty DDict may have NULL content. */
-    dctx->dictEnd = ddict->dictSize != 0
-            ? (const BYTE*)ddict->dictContent + ddict->dictSize
-            : ddict->dictContent;
+    if (dictContent == NULL) {   /* an empty DDict has no content */
+        dctx->prefixStart = ZSTD_NO_HISTORY;
+        dctx->virtualStart = ZSTD_NO_HISTORY;
+        dctx->dictEnd = ZSTD_NO_HISTORY;
+    } else {
+        dctx->prefixStart = dictContent + ddict->dictHeaderSize;
+        dctx->virtualStart = dctx->prefixStart;
+        dctx->dictEnd = dictContent + ddict->dictSize;
+    }
     dctx->previousDstEnd = dctx->dictEnd;
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     dctx->dictContentBeginForFuzzing = dctx->prefixStart;
@@ -108,6 +108,7 @@ ZSTD_loadEntropy_intoDDict(ZSTD_DDict* ddict,
             return ERROR(dictionary_corrupted);   /* only accept specified dictionaries */
         return 0;   /* pure content mode */
     }
+    if (ddict->dictContent == NULL) return 0;   /* not reached: dictSize >= 8 */
     {   U32 const magic = MEM_readLE32(ddict->dictContent);
         if (magic != ZSTD_MAGIC_DICTIONARY) {
             if (dictContentType == ZSTD_dct_fullDict)
@@ -115,7 +116,7 @@ ZSTD_loadEntropy_intoDDict(ZSTD_DDict* ddict,
             return 0;   /* pure content mode */
         }
     }
-    ddict->dictID = MEM_readLE32((const char*)ddict->dictContent + ZSTD_FRAMEIDSIZE);
+    ddict->dictID = MEM_readLE32(ddict->dictContent + ZSTD_FRAMEIDSIZE);
 
     /* load entropy tables */
     {   size_t const headerSize = ZSTD_loadDEntropy(
@@ -130,24 +131,25 @@ ZSTD_loadEntropy_intoDDict(ZSTD_DDict* ddict,
 
 
 static size_t ZSTD_initDDict_internal(ZSTD_DDict* ddict,
-                                      const void* dict, size_t dictSize,
+                                      const void* ZSTD_NULLABLE __sized_by_or_null(dictSize) dict, size_t dictSize,
                                       ZSTD_dictLoadMethod_e dictLoadMethod,
                                       ZSTD_dictContentType_e dictContentType)
 {
     /* An empty dictionary has no referenced storage, even in by-copy mode. */
-    if (dictSize == 0) dict = NULL;
-    if ((dictLoadMethod == ZSTD_dlm_byRef) || (!dict) || (!dictSize)) {
+    const BYTE* const content = (dict == NULL || dictSize == 0) ? NULL : MEM_cbytes(dict, dictSize);
+    size_t const contentSize = content ? dictSize : 0;
+    if ((dictLoadMethod == ZSTD_dlm_byRef) || (!content)) {
         ddict->dictBuffer = NULL;
-        ddict->dictContent = dict;
-        if (!dict) dictSize = 0;
+        ddict->dictContent = content;
     } else {
-        void* const internalBuffer = ZSTD_customMalloc(dictSize, ddict->cMem);
+        void* const internalBuffer = ZSTD_customMalloc(contentSize, ddict->cMem);
         ddict->dictBuffer = internalBuffer;
-        ddict->dictContent = internalBuffer;
+        ddict->dictContent = NULL;
         if (!internalBuffer) return ERROR(memory_allocation);
-        ZSTD_memcpy(internalBuffer, dict, dictSize);
+        ddict->dictContent = MEM_cbytes(internalBuffer, contentSize);
+        ZSTD_memcpy(internalBuffer, content, contentSize);
     }
-    ddict->dictSize = dictSize;
+    ddict->dictSize = contentSize;
     ddict->entropy.hufTable[0] = (HUF_DTable)((ZSTD_HUFFDTABLE_CAPACITY_LOG)*0x1000001);  /* cover both little and big endian */
 
     /* parse dictionary content */
@@ -156,8 +158,33 @@ static size_t ZSTD_initDDict_internal(ZSTD_DDict* ddict,
     return 0;
 }
 
-size_t ZSTD_createDDict_advanced_internal(ZSTD_DDict** ddictPtr,
-                                          const void* dict, size_t dictSize,
+/* ZSTD_DDict_alloc(), ZSTD_DDict_inPlace(), ZSTD_DDict_free() : memory for a DDict, from the allocator
+ * or from the caller's static buffer (8-aligned, at least sizeof(ZSTD_DDict) bytes,
+ * checked by the caller). Trusted (Safe C): raw bytes become a struct that holds
+ * pointers; under Safe C they are zeroed first, so no pointer field starts as garbage. */
+ZSTD_SAFEC_TRUSTED static ZSTD_DDict* ZSTD_NULLABLE ZSTD_DDict_alloc(ZSTD_customMem customMem)
+{
+#if defined(__SAFE_C__)
+    return (ZSTD_DDict*)ZSTD_customCalloc(sizeof(ZSTD_DDict), customMem);
+#else
+    return (ZSTD_DDict*)ZSTD_customMalloc(sizeof(ZSTD_DDict), customMem);
+#endif
+}
+ZSTD_SAFEC_TRUSTED static void ZSTD_DDict_free(ZSTD_DDict* ddict, ZSTD_customMem cMem)
+{
+    ZSTD_customFree(ddict, cMem);   /* as free(): ddict is not used after */
+}
+ZSTD_SAFEC_TRUSTED static ZSTD_DDict* ZSTD_DDict_inPlace(BYTE* __counted_by(size) buffer, size_t size)
+{
+    assert(size >= sizeof(ZSTD_DDict)); (void)size;
+#if defined(__SAFE_C__)
+    ZSTD_memset(buffer, 0, sizeof(ZSTD_DDict));
+#endif
+    return (ZSTD_DDict*)(void*)buffer;
+}
+
+size_t ZSTD_createDDict_advanced_internal(ZSTD_DDict* ZSTD_NULLABLE* ddictPtr,
+                                          const void* ZSTD_NULLABLE __sized_by_or_null(dictSize) dict, size_t dictSize,
                                           ZSTD_dictLoadMethod_e dictLoadMethod,
                                           ZSTD_dictContentType_e dictContentType,
                                           ZSTD_customMem customMem)
@@ -167,7 +194,7 @@ size_t ZSTD_createDDict_advanced_internal(ZSTD_DDict** ddictPtr,
     RETURN_ERROR_IF((!customMem.customAlloc) ^ (!customMem.customFree),
                     parameter_combination_unsupported, "Invalid custom allocator");
 
-    ddict = (ZSTD_DDict*) ZSTD_customMalloc(sizeof(ZSTD_DDict), customMem);
+    ddict = ZSTD_DDict_alloc(customMem);
     RETURN_ERROR_IF(ddict == NULL, memory_allocation, "");
     ddict->cMem = customMem;
     {   size_t const initResult = ZSTD_initDDict_internal(ddict,
@@ -181,12 +208,12 @@ size_t ZSTD_createDDict_advanced_internal(ZSTD_DDict** ddictPtr,
     return 0;
 }
 
-ZSTD_DDict* ZSTD_createDDict_advanced(const void* dict, size_t dictSize,
+ZSTD_DDict* ZSTD_NULLABLE ZSTD_createDDict_advanced(const void* ZSTD_NULLABLE __sized_by_or_null(dictSize) dict, size_t dictSize,
                                       ZSTD_dictLoadMethod_e dictLoadMethod,
                                       ZSTD_dictContentType_e dictContentType,
                                       ZSTD_customMem customMem)
 {
-    ZSTD_DDict* ddict;
+    ZSTD_DDict* __single ddict;
     size_t const err = ZSTD_createDDict_advanced_internal(&ddict,
                             dict, dictSize, dictLoadMethod, dictContentType, customMem);
     if (ZSTD_isError(err)) return NULL;
@@ -197,7 +224,7 @@ ZSTD_DDict* ZSTD_createDDict_advanced(const void* dict, size_t dictSize,
 *   Create a digested dictionary, to start decompression without startup delay.
 *   `dict` content is copied inside DDict.
 *   Consequently, `dict` can be released after `ZSTD_DDict` creation */
-ZSTD_DDict* ZSTD_createDDict(const void* dict, size_t dictSize)
+ZSTD_DDict* ZSTD_NULLABLE ZSTD_createDDict(const void* ZSTD_NULLABLE __sized_by_or_null(dictSize) dict, size_t dictSize)
 {
     ZSTD_customMem const allocator = { NULL, NULL, NULL };
     return ZSTD_createDDict_advanced(dict, dictSize, ZSTD_dlm_byCopy, ZSTD_dct_auto, allocator);
@@ -207,43 +234,46 @@ ZSTD_DDict* ZSTD_createDDict(const void* dict, size_t dictSize)
  *  Create a digested dictionary, to start decompression without startup delay.
  *  Dictionary content is simply referenced, it will be accessed during decompression.
  *  Warning : dictBuffer must outlive DDict (DDict must be freed before dictBuffer) */
-ZSTD_DDict* ZSTD_createDDict_byReference(const void* dictBuffer, size_t dictSize)
+ZSTD_DDict* ZSTD_NULLABLE ZSTD_createDDict_byReference(const void* ZSTD_NULLABLE __sized_by_or_null(dictSize) dictBuffer, size_t dictSize)
 {
     ZSTD_customMem const allocator = { NULL, NULL, NULL };
     return ZSTD_createDDict_advanced(dictBuffer, dictSize, ZSTD_dlm_byRef, ZSTD_dct_auto, allocator);
 }
 
 
-const ZSTD_DDict* ZSTD_initStaticDDict(
-                                void* sBuffer, size_t sBufferSize,
-                                const void* dict, size_t dictSize,
+const ZSTD_DDict* ZSTD_NULLABLE ZSTD_initStaticDDict(
+                                void* ZSTD_NULLABLE __sized_by_or_null(sBufferSize) sBuffer, size_t sBufferSize,
+                                const void* ZSTD_NULLABLE __sized_by_or_null(dictSize) dict, size_t dictSize,
                                 ZSTD_dictLoadMethod_e dictLoadMethod,
                                 ZSTD_dictContentType_e dictContentType)
 {
     size_t const neededSpace = ZSTD_estimateDDictSize(dictSize, dictLoadMethod);
-    ZSTD_DDict* const ddict = (ZSTD_DDict*)sBuffer;
+    ZSTD_DDict* ddict;
+    BYTE* const sBytes = MEM_bytes(sBuffer, sBufferSize);
+    const BYTE* content = MEM_cbytes(dict, dictSize);
     assert(sBuffer != NULL);
     assert(dict != NULL || dictSize == 0);
     if ((size_t)sBuffer & 7) return NULL;   /* 8-aligned */
     if (ZSTD_isError(neededSpace) || sBufferSize < neededSpace) return NULL;
+    ddict = ZSTD_DDict_inPlace(sBytes, sBufferSize);
     if (dictLoadMethod == ZSTD_dlm_byCopy && dictSize != 0) {
-        ZSTD_memcpy(ddict+1, dict, dictSize);  /* local copy */
-        dict = ddict+1;
+        ZSTD_memcpy(sBytes + sizeof(ZSTD_DDict), content, dictSize);  /* local copy */
+        content = sBytes + sizeof(ZSTD_DDict);
     }
     if (ZSTD_isError( ZSTD_initDDict_internal(ddict,
-                                              dict, dictSize,
+                                              content, dictSize,
                                               ZSTD_dlm_byRef, dictContentType) ))
         return NULL;
     return ddict;
 }
 
 
-size_t ZSTD_freeDDict(ZSTD_DDict* ddict)
+size_t ZSTD_freeDDict(ZSTD_DDict* ZSTD_NULLABLE ddict)
 {
     if (ddict==NULL) return 0;   /* support free on NULL */
     {   ZSTD_customMem const cMem = ddict->cMem;
         ZSTD_customFree(ddict->dictBuffer, cMem);
-        ZSTD_customFree(ddict, cMem);
+        ZSTD_DDict_free(ddict, cMem);
         return 0;
     }
 }
@@ -259,7 +289,7 @@ size_t ZSTD_estimateDDictSize(size_t dictSize, ZSTD_dictLoadMethod_e dictLoadMet
     return sizeof(ZSTD_DDict) + dictSize;
 }
 
-size_t ZSTD_sizeof_DDict(const ZSTD_DDict* ddict)
+size_t ZSTD_sizeof_DDict(const ZSTD_DDict* ZSTD_NULLABLE ddict)
 {
     if (ddict==NULL) return 0;   /* support sizeof on NULL */
     return sizeof(*ddict) + (ddict->dictBuffer ? ddict->dictSize : 0) ;
@@ -269,7 +299,7 @@ size_t ZSTD_sizeof_DDict(const ZSTD_DDict* ddict)
  *  Provides the dictID of the dictionary loaded into `ddict`.
  *  If @return == 0, the dictionary is not conformant to Zstandard specification, or empty.
  *  Non-conformant dictionaries can still be loaded, but as content-only dictionaries. */
-unsigned ZSTD_getDictID_fromDDict(const ZSTD_DDict* ddict)
+unsigned ZSTD_getDictID_fromDDict(const ZSTD_DDict* ZSTD_NULLABLE ddict)
 {
     if (ddict==NULL) return 0;
     return ddict->dictID;

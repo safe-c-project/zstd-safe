@@ -30,6 +30,16 @@
 #  define ZSTD_SAFEC_TRUSTED
 #endif
 
+/* ZSTD_SAFEC_INDEX_CHECK(i, n) : Safe C traps unless i < n. Written out before array
+ * accesses in hot loops: the optimizer drops the pointer-form checks of an access that
+ * an integer index check dominates, and does not fold them otherwise. Nothing for other
+ * compilers. */
+#if defined(__SAFE_C__)
+#  define ZSTD_SAFEC_INDEX_CHECK(i, n) do { if (UNLIKELY((i) >= (n))) __builtin_trap(); } while (0)
+#else
+#  define ZSTD_SAFEC_INDEX_CHECK(i, n) do { } while (0)
+#endif
+
 /*-*******************************************************
 *  Compiler specifics
 *********************************************************/

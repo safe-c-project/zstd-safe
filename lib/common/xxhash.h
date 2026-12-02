@@ -3603,6 +3603,16 @@ XXH_PUBLIC_API XXH_errorcode XXH64_reset(XXH_NOESCAPE XXH64_state_t* statePtr, X
     return XXH_OK;
 }
 
+#if XXH_SAFEC_BUILD
+XXH_FORCE_INLINE void XXH64_stripe(xxh_u64* v1, xxh_u64* v2, xxh_u64* v3, xxh_u64* v4, const xxh_u8* __counted_by(32) s)
+{
+    *v1 = XXH64_round(*v1, XXH_readLE64(s));
+    *v2 = XXH64_round(*v2, XXH_readLE64(s + 8));
+    *v3 = XXH64_round(*v3, XXH_readLE64(s + 16));
+    *v4 = XXH64_round(*v4, XXH_readLE64(s + 24));
+}
+#endif
+
 /*! @ingroup XXH64_family */
 XXH_PUBLIC_API XXH_errorcode
 XXH64_update (XXH_NOESCAPE XXH64_state_t* state, XXH_NOESCAPE const void* XXH_NULLABLE __sized_by_or_null(len) input, size_t len)
@@ -3634,6 +3644,19 @@ XXH64_update (XXH_NOESCAPE XXH64_state_t* state, XXH_NOESCAPE const void* XXH_NU
         }
 
         if (p+32 <= bEnd) {
+#if XXH_SAFEC_BUILD
+            /* One bounds check per 32-byte stripe (its conversion to a counted pointer)
+             * instead of one per 8-byte read, and the accumulators in registers. */
+            size_t const n = (size_t)(bEnd - p);
+            size_t pos = 0;
+            xxh_u64 v1 = state->v[0], v2 = state->v[1], v3 = state->v[2], v4 = state->v[3];
+            do {
+                XXH64_stripe(&v1, &v2, &v3, &v4, &p[pos]);
+                pos += 32;
+            } while (n - pos >= 32);
+            state->v[0] = v1; state->v[1] = v2; state->v[2] = v3; state->v[3] = v4;
+            p += pos;
+#else
             const xxh_u8* const limit = bEnd - 32;
 
             do {
@@ -3642,6 +3665,7 @@ XXH64_update (XXH_NOESCAPE XXH64_state_t* state, XXH_NOESCAPE const void* XXH_NU
                 state->v[2] = XXH64_round(state->v[2], XXH_readLE64(p)); p+=8;
                 state->v[3] = XXH64_round(state->v[3], XXH_readLE64(p)); p+=8;
             } while (p<=limit);
+#endif
 
         }
 

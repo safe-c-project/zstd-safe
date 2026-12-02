@@ -590,6 +590,7 @@ void ZSTD_buildFSETable_body(ZSTD_seqSymbol* __counted_by(SEQSYMBOL_TABLE_SIZE(t
                 size_t u;
                 for (u = 0; u < unroll; ++u) {
                     size_t const uPosition = (position + (u * step)) & tableMask;
+                    ZSTD_SAFEC_INDEX_CHECK(uPosition, (size_t)tableSize);
                     tableDecode[uPosition].baseValue = spread[s + u];
                 }
                 position = (position + (unroll * step)) & tableMask;
@@ -604,6 +605,7 @@ void ZSTD_buildFSETable_body(ZSTD_seqSymbol* __counted_by(SEQSYMBOL_TABLE_SIZE(t
             int i;
             int const n = normalizedCounter[s];
             for (i=0; i<n; i++) {
+                ZSTD_SAFEC_INDEX_CHECK(position, tableSize);
                 tableDecode[position].baseValue = s;
                 position = (position + step) & tableMask;
                 while (UNLIKELY(position > highThreshold)) position = (position + step) & tableMask;   /* lowprob area */
@@ -616,7 +618,9 @@ void ZSTD_buildFSETable_body(ZSTD_seqSymbol* __counted_by(SEQSYMBOL_TABLE_SIZE(t
         U32 u;
         for (u=0; u<tableSize; u++) {
             U32 const symbol = tableDecode[u].baseValue;
-            U32 const nextState = symbolNext[symbol]++;
+            U32 nextState;
+            ZSTD_SAFEC_INDEX_CHECK(symbol, maxSV1);
+            nextState = symbolNext[symbol]++;
             tableDecode[u].nbBits = (BYTE) (tableLog - ZSTD_highbit32(nextState) );
             tableDecode[u].nextState = (U16) ( (nextState << tableDecode[u].nbBits) - tableSize);
             assert(nbAdditionalBits[symbol] < 255);

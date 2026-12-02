@@ -5,11 +5,13 @@ Branch `safe-c` of zstd v1.6.0 (916e8e70b) ports the decoder, `lib/common` and
 
 **Status: stopped on speed.** Every in-scope file compiles under `-fsafe-c` with 0
 front-end errors, the Safe C decoder decodes the corpus byte-identically at every
-level, and it never crashes unchecked on 3,000 mutated frames. But it decodes at
-0.47x to 0.58x of stock (table below), far outside the ~3% budget. The Huffman
-stage is now within 7% of stock; the sequence stage is about 2x slower, and most
-of that cost is not run-time checks (see "Where the time goes"). Ownership (the
-`all` column) is not done: 232 errors.
+level, and it never crashes unchecked on 3,000 mutated frames. With the newest fork
+compiler it decodes level 3 at about 0.915x of the fork compiler without `-fsafe-c`
+(it was 0.895x at the start of this round), still outside the ~3% budget. What is
+left is mostly the sequence stage (about 6 of the 8.5 points), and there the cost is
+the pointer-form bounds checks that `-O3` does not fold and the registers that wide
+pointers take (see "Where the time goes"). Ownership (the `all` column) is not done:
+232 errors.
 
 ## How the counts are taken
 
@@ -61,22 +63,27 @@ undefined. That is why `lib/common` and `lib/decompress` must be Safe C together
 | windows | per block, `ZSTD_outWithHistory()` makes the output pointer whose bounds start at `prefixStart` (earlier output in the same buffer), and `ZSTD_dictEndWithHistory()` the extDict window. Matches are checked against them. When literals sit in `dst` after the output, the output's bounds end where they start |
 | `ZSTD_fseState` | under Safe C a counted table (`1 << tableLog`, checked against the table when set) |
 | asm | `ZSTD_DISABLE_ASM` under Safe C (the x86-64 Huffman loop reads `HUF_DecompressFastArgs`, whose layout changes); the C loops run |
+| index checks | `ZSTD_SAFEC_INDEX_CHECK(i, n)` (compiler.h): traps unless `i < n`. Written before array accesses in hot loops (FSE table build): `-O3` drops the pointer-form checks of an access that an integer index check dominates, and folds them in no other case found (`safe-c-repros/04-...`) |
+| XXH64 stripes | `XXH64_stripe()` reads a 32-byte stripe as one `__counted_by(32)` pointer: one check per stripe, not per 8-byte read, with the accumulators in registers |
 
 ## Trusted sites
 
-`ZSTD_SAFEC_TRUSTED` is `__unsafe _Trusted`; `ZSTD_SAFEC_KERNEL` is `__unsafe
-_No_bounds_checks`. Both are empty for other compilers. Each site has its reason in
-a comment above it.
+`ZSTD_SAFEC_TRUSTED` is a function-level `__unsafe` (Safe C's rules off in the body,
+ownership included; `_Trusted` no longer exists); `ZSTD_SAFEC_KERNEL` is `__unsafe
+_No_bounds_checks`. Both are empty for other compilers. Where only a line or two needs
+it, the site is an `__unsafe { }` block instead (a function-level `__unsafe` whose body
+would pass the ownership checks is an error). Each site has its reason in a comment
+above it.
 
 | Site | Kind | Why it is in bounds / safe |
 |---|---|---|
-| `MEM_bytes()`, `MEM_cbytes()` (mem.h) | trusted | the API passes byte buffers as `void*` with their size; a `void*` could point at memory holding pointers, the API says these hold bytes. NULL (size 0) becomes an empty buffer |
-| `MEM_u32s()` (mem.h) | trusted | workspaces are zstd's own 4-byte aligned integer scratch memory (documented); typed views of them are then ordinary checked casts |
-| `XXH_bytes()` (xxhash.h) | trusted | the same, for xxHash's `input` |
+| `MEM_bytes()`, `MEM_cbytes()` (mem.h) | `__unsafe { }` | the API passes byte buffers as `void*` with their size; a `void*` could point at memory holding pointers, the API says these hold bytes. NULL (size 0) becomes an empty buffer |
+| `MEM_u32s()` (mem.h) | `__unsafe { }` | workspaces are zstd's own 4-byte aligned integer scratch memory (documented); typed views of them are then ordinary checked casts |
+| `XXH_bytes()` (xxhash.h) | `__unsafe { }` | the same, for xxHash's `input` |
 | `ZSTD_customMalloc/Calloc/Free()` (allocations.h) | trusted, `alloc_size` | the application's allocator returns `size` bytes or NULL (zstd.h's contract); callers get the bounds they asked for |
-| `FSE_readNCount_bmi2()` (entropy_common.c) | trusted shim | fse.h asks for `*maxSVPtr+1` cells, a size behind a pointer; zstd's own callers use the checked `FSE_readNCount_bounded()` |
-| `ZSTD_outWithHistory()`, `ZSTD_dictEndWithHistory()` (zstd_decompress_block.c) | trusted | earlier output and the extDict are not in this call's `dst`; `ZSTD_checkContinuity()` keeps `prefixStart` only while each `dst` continues the last output, and sets `dictEnd`/`virtualStart` together; the API asks the caller to keep both in place |
-| `ZSTD_DDict_alloc/inPlace/free()` (zstd_ddict.c), `ZSTD_DCtx_alloc/inPlace/free()`, `ZSTD_DDictHashSet_alloc/free()`, `ZSTD_DDictTable_alloc/free()` (zstd_decompress.c) | trusted | raw allocator or caller bytes become structs that hold pointers; under Safe C they are zeroed first, so no pointer field starts as garbage |
+| `FSE_readNCount_bmi2()` (entropy_common.c) | `__unsafe { }` shim | fse.h asks for `*maxSVPtr+1` cells, a size behind a pointer; zstd's own callers use the checked `FSE_readNCount_bounded()` |
+| `ZSTD_outWithHistory()`, `ZSTD_dictEndWithHistory()` (zstd_decompress_block.c) | `__unsafe { }` | earlier output and the extDict are not in this call's `dst`; `ZSTD_checkContinuity()` keeps `prefixStart` only while each `dst` continues the last output, and sets `dictEnd`/`virtualStart` together; the API asks the caller to keep both in place |
+| `ZSTD_DDict_inPlace/free()` (zstd_ddict.c), `ZSTD_DCtx_inPlace/free()`, `ZSTD_DDictHashSet_free()`, `ZSTD_DDictTable_free()` (zstd_decompress.c) | trusted | caller bytes become a struct that holds pointers (zeroed first under Safe C), and typed pointers go back to the allocator. The `_alloc()` functions are checked: their bodies pass Safe C (calloc under Safe C) |
 | `ZSTD_wildcopy()` (zstd_internal.h) | kernel | its `dst` and `src` are checked at the call to hold `length + WILDCOPY_OVERLENGTH` bytes; its loops touch fewer |
 | `ZSTD_copySequence()` (zstd_decompress_block.c) | kernel | output, literals and match source are each checked at the call against `length + WILDCOPY_OVERLENGTH`; the copies stay within them |
 | `HUF_decompress4X1_usingDTable_internal_fast_c_loop()`, `..._4X2_...()` (huf_decompress.c) | kernel | the loops' own limits, recomputed before each pass from pointers `HUF_DecompressFastArgs_init()` made (checked): `olimit` keeps `op[3] <= oend` and `ip[0] >= ilowest`, `ip[s] >= ip[s-1]` is tested, segments are laid out in order. Raw pointers inside; on exit the checked pointers move on by the same distance, keeping their bounds |
@@ -101,73 +108,110 @@ memory error in stock zstd, and Safe C neither trapped nor crashed.
 
 ## Speed
 
-`./safe-c-bench.sh 3 safe-c-bench/bin/zstd-stock safe-c-bench/bin/zstd-fork safe-c-bench/bin/zstd-safec`:
-decode-only benchmark (`zstd -b -d -i1`, best of 3 rounds, interleaved) of 5 files
-precompressed by stock `zstd` at each level: `datagen -g20MB -P50 -s1`, a tar of
-`/usr/share/dict`, `/bin/zsh`, llvm-safe-c `README.md`, `git archive 916e8e70b lib`
-(SHA-256 sums in `safe-c-bench/corpus/SHA256SUMS`). Apple M4, all three
-single-threaded and built by `safe-c-build.sh` from this branch: stock = decoder by
-Apple clang 21, fork = decoder by the fork's clang without `-fsafe-c`, Safe C =
-decoder under `-fsafe-c`. MB/s of decompressed output.
+Level 3, the gate used while working: `safe-c-bench/bin/zstd-<mode> -qdc` of the 5
+level-3 files concatenated 48 times (446 MB of frames), user CPU time, best of 9 runs,
+the order of the binaries rotating each round. `zstd -b` is too noisy for steps of
+1-2% on this machine (other jobs run on it; a binary's slot in the round moved it by
+3%). Apple M4, built by `safe-c-build.sh`, decoder by the fork's clang
+(`.../agent-a7dae952200b1ba13/build.noindex/bin/clang`) with and without `-fsafe-c`.
 
-| Level | stock | fork | Safe C | Safe C / stock |
+| Build | user time | vs fork |
+|---|---|---|
+| fork (no `-fsafe-c`) | 751 ms | 1.000x |
+| Safe C at 6e9b42c2b (start of this round) | 840 ms | 0.895x |
+| Safe C at 18056a6f2 (XXH64 stripes, FSE build index checks) | 821 ms | 0.915x |
+| measurement only: `ZSTD_execSequence()` and `ZSTD_overlapCopy8()` as `_No_bounds_checks` | 787 ms | 0.955x |
+
+All levels, `./safe-c-bench.sh 3 ... zstd-stock zstd-fork zstd-safec` at 6e9b42c2b
+(start of this round, MB/s of decompressed output; corpus as before: `datagen
+-g20MB -P50 -s1`, a tar of `/usr/share/dict`, `/bin/zsh`, llvm-safe-c `README.md`,
+`git archive 916e8e70b lib`):
+
+| Level | stock | fork | Safe C | Safe C / fork |
 |---|---|---|---|---|
-| 1 | 2439.1 | 2457.2 | 1506.2 | 0.62x |
-| 2 | 2323.3 | 2340.4 | 1349.8 | 0.58x |
-| 3 | 2032.0 | 2054.3 | 1128.7 | 0.56x |
-| 4 | 1936.5 | 1949.6 | 992.2 | 0.51x |
-| 5 | 1890.3 | 1909.7 | 950.9 | 0.50x |
-| 6 | 1948.2 | 1966.9 | 988.8 | 0.51x |
-| 7 | 1895.5 | 1912.2 | 922.3 | 0.49x |
-| 8 | 1921.4 | 1932.0 | 941.1 | 0.49x |
-| 9 | 1849.8 | 1858.0 | 875.0 | 0.47x |
-| 10 | 1813.9 | 1821.5 | 846.0 | 0.47x |
-| 11 | 1816.8 | 1825.7 | 847.4 | 0.47x |
-| 12 | 1816.7 | 1818.6 | 831.9 | 0.46x |
-| 13 | 1813.1 | 1822.9 | 832.7 | 0.46x |
-| 14 | 1816.8 | 1821.0 | 844.8 | 0.46x |
-| 15 | 1817.1 | 1820.7 | 843.3 | 0.46x |
-| 16 | 2224.6 | 2246.0 | 1297.7 | 0.58x |
-| 17 | 2005.1 | 2024.5 | 1118.6 | 0.56x |
-| 18 | 1920.5 | 1940.8 | 1058.8 | 0.55x |
-| 19 | 1924.5 | 1945.7 | 1067.7 | 0.55x |
-| 22 (--ultra) | 1927.7 | 1944.6 | 1064.4 | 0.55x |
+| 1 | 2444.3 | 2428.0 | 2178.2 | 0.90x |
+| 2 | 2324.8 | 2307.0 | 2083.1 | 0.90x |
+| 3 | 2031.4 | 2012.8 | 1804.5 | 0.90x |
+| 4 | 1930.9 | 1917.3 | 1723.9 | 0.90x |
+| 5 | 1891.2 | 1875.1 | 1677.5 | 0.89x |
+| 6 | 1938.4 | 1927.9 | 1724.0 | 0.89x |
+| 7 | 1894.7 | 1872.5 | 1697.6 | 0.91x |
+| 8 | 1918.3 | 1896.0 | 1718.5 | 0.91x |
+| 9 | 1844.5 | 1822.1 | 1655.8 | 0.91x |
+| 10 | 1814.8 | 1789.5 | 1635.7 | 0.91x |
+| 11 | 1816.4 | 1789.9 | 1634.1 | 0.91x |
+| 12 | 1815.6 | 1787.3 | 1634.5 | 0.91x |
+| 13 | 1814.5 | 1790.5 | 1631.6 | 0.91x |
+| 14 | 1815.1 | 1791.8 | 1630.6 | 0.91x |
+| 15 | 1813.5 | 1786.4 | 1635.7 | 0.92x |
+| 16 | 2222.8 | 2190.0 | 1939.3 | 0.89x |
+| 17 | 2004.2 | 1968.3 | 1745.0 | 0.89x |
+| 18 | 1919.6 | 1896.3 | 1668.1 | 0.88x |
+| 19 | 1923.4 | 1901.9 | 1675.3 | 0.88x |
+| 22 (--ultra) | 1927.6 | 1903.3 | 1669.9 | 0.88x |
 
-Before this branch's speed work (the decoder only made to compile): 0.32x to 0.42x.
+The same table at 18056a6f2 is not in yet: the machine was loaded by other jobs when
+it ran (stock and fork moved by up to 30% between levels), so those numbers were
+dropped. Rerun `./safe-c-bench.sh 3 ...` on a quiet machine.
 
-Plain builds: this branch against upstream 916e8e70b, both by `safe-c-build.sh stock`
-(Apple clang, same flags and corpus, `safe-c-bench/speed-plain.txt`): 0.983x to
-0.999x, mean 0.992x. Every level is a little slower, so the plain-code changes
-(`ZSTD_copySequence()` split out of `ZSTD_execSequence()`, forced inlining in
-bitstream.h, element copies in the Huffman loops, literals by value to the end path)
-are worth a closer look before this goes further.
-
-The fork column is the fork's clang without `-fsafe-c` on the source of a01c12ef7.
-
+Plain builds: this round's changes are under `__SAFE_C__` (or `XXH_SAFEC_BUILD`),
+except one declaration split in the FSE table build; the system compiler's code for
+`zstd_decompress_block.c` is byte-identical to that of 568e75cd1.
 
 ## Where the time goes
 
-Profiles (`sample`) of level-3 decoding, per unit of work against the fork's clang
-without `-fsafe-c`: Huffman 1.07x (it was 1.9x before its fast loop kept its state in
-registers), sequences about 2.1x, XXH64 about 2x (`XXH_read64` is not even inlined).
+PC samples (`SIGPROF` in the process, level-3 corpus) against the fork compiler
+without `-fsafe-c`, as time per unit of work, at the start of this round:
 
-The sequence stage is not slow because of its checks:
+| Stage | Safe C / fork | Points of the gap |
+|---|---|---|
+| sequences (`ZSTD_decompressSequences`) | 1.11x | 6.7 |
+| FSE table build (`ZSTD_buildFSETable`) | 1.63x | 2.1 |
+| XXH64 (`XXH64_update`) | 1.24x | 2.0 |
+| Huffman (`HUF_decompress4X2`) | 1.02x | 0.4 |
 
-| Build of the same source (sequence stage, level 3) | MB/s |
+What worked (fixed-work gate above):
+
+| Change | Gain |
 |---|---|
-| fork clang, no `-fsafe-c` | 2050 |
-| `-fbounds-safety -D__SAFE_C__` (Apple's bounds checks, all on) | 1494 |
-| `-fsafe-c` | 1133 |
-| `-fsafe-c`, every inline helper `__unsafe _No_bounds_checks` (measurement only) | 1194 |
+| `XXH64_stripe()`: one `__counted_by(32)` conversion per 32-byte stripe, accumulators in locals | +1.4 points |
+| `ZSTD_SAFEC_INDEX_CHECK()` before the FSE table build's array accesses | +1 point |
 
-One cause found and worked around: Safe C checks memcpy for overlap at run time,
-and that check is applied to the copies the compiler itself makes of
-`__bidi_indexable` struct fields; comparing the addresses of stack slots keeps the
-whole struct in memory (`safe-c-repros/01-...`). Moving `BIT_DStream_t` and
-`ZSTD_fseState` to counted pointers under Safe C, inlining the bitstream
-functions, and passing literals by value took sequences from 0.38x to 0.55x of
-stock. What remains is in the code `-fsafe-c` generates beyond its checks; the next
-step is in the compiler, not here.
+What did not (measured and reverted):
+
+| Change | Result | Why |
+|---|---|---|
+| FSE state lookups: explicit `state < tableSize` before the cell access | 0.836x (from 0.893x) | in the loop the pointer checks stayed; the explicit check was added on top |
+| FSE tables as fixed `const ZSTD_seqSymbol (*)[512]` (every table, defaults included, padded to 513 cells under Safe C) with a constant index check | 0.865x | the table bounds left the registers and the 9 checks became 3 compares to a constant, but the loop got slower (the short-offset path, which spills, took twice the samples) |
+| decode side as `_No_bounds_checks` (measurement only) | slower than with checks | as above: removing checks in `ZSTD_decodeSequence()` changes the loop's register allocation for the worse |
+| `ZSTD_SPAN_FITS()`: the three conversion checks of the `ZSTD_copySequence()` call written out ahead, in the compiler's form | 0.894x (no change) | the compiler drops its copies, so the count stays the same; zstd's own checks cannot be dropped for it |
+| `ZSTD_overlapCopy8()` body inside the copy kernel | 0.897x (no change) | the short-offset path is a mispredicted branch to code that spills, in fork too |
+
+The remaining gap: removing every check in `ZSTD_execSequence()` (measurement only)
+gives 0.955x, so about 5.5 points are the checks of the copy path, chiefly the three
+conversions to `__counted_by()` at the `ZSTD_copySequence()` call (a range test and a
+size test each, about 9 branches and 27 instructions a sequence, against zstd's own
+3). The other 4.5 points are spread: register pressure in the sequence loop (Safe C
+keeps the bounds of `op`, `litPtr`, `prefixStart`, `virtualStart`, `dictEnd` and the
+FSE tables live; the bitstream container is spilled to the stack in the hot loop),
+the rest of the FSE table build, XXH64's tail.
+
+Why the checks stay: `-fsafe-c` emits its checks in pointer form (`p + i + 1 <=
+upper`, `lower <= p + i`) on GEPs without `nuw`, and `-O3` folds them only where an
+integer index check dominates the access (`safe-c-repros/04-...`). A fixed array with
+a masked index, or a window plus a position checked against its size, keeps all of
+them. An `(op, oend)` pair with `__ended_by` folds completely, but the match pointer
+must reach back below `op`, so the output cannot be an `__ended_by` pointer. Getting
+under 3% looks like compiler work: index-form checks for subscripts of counted
+pointers, `nuw` on their GEPs, or constraint elimination after the checks are
+emitted. The other way, a copy kernel taking a window and positions and checking
+them itself, moves its safety from types to hand-written checks; not done, that
+needs the user's call.
+
+Earlier rounds (other compiler builds): moving `BIT_DStream_t` and `ZSTD_fseState`
+to counted pointers, inlining the bitstream functions and passing literals by value
+took sequences from 0.38x to 0.55x of stock; the run-time overlap check on memcpy
+keeps small structs in memory (`safe-c-repros/01-...`).
 
 ## Log
 
@@ -178,6 +222,8 @@ step is in the compiler, not here.
 | 9f3fcf959 | 484 | 551 | common files clean: allocations, entropy_common, fse_decompress, xxhash |
 | a01c12ef7 | 0 | 248 | decoder clean: huf, block, ddict, frame decoding |
 | f1ee0247e | 0 | 232 | decoder runs under `-fsafe-c`; Huffman kernels in registers; sequence copy kernel; counted bitstream and FSE state |
+| 6e9b42c2b | 0 | 232 | `_Trusted` gone: function-level `__unsafe` or `__unsafe { }` blocks; safec.h updated; the struct allocators checked again |
+| 18056a6f2 | 0 | 232 | XXH64 one check per 32-byte stripe; index checks in the FSE table build (0.895x to 0.915x of fork at level 3) |
 
 ## Ownership (not done)
 
@@ -194,3 +240,4 @@ pointers (the default tables), the rest single cases. They are a design decision
 | `01-wide-field-copies-block-sroa.c` | run-time overlap checks on the compiler's copies of `__bidi_indexable` fields keep a small struct on the stack |
 | `02-single-void-to-sized-param.c` | an unannotated `const void*` (size 0) passed to `__sized_by(n)` is a warning, not an error, and traps at run time |
 | `03-fsafe-c-codegen-cost.md` | the numbers above |
+| `04-pointer-form-checks-not-folded.c` | pointer-form bounds checks survive `-O3` unless an integer index check dominates them; an `__ended_by` pair folds |

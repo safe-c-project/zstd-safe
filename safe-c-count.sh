@@ -8,7 +8,7 @@
 # Headers count once per .c file.
 set -u
 cd "$(dirname "$0")"
-CC=${SAFEC_CC:-$HOME/git/llvm-safe-c/build.noindex/bin/clang}
+CC=${SAFEC_CC:-$HOME/git/llvm-safe-c-fam/build.snap-main/bin/clang}
 export SDKROOT=${SDKROOT:-$(xcrun --show-sdk-path)}
 FILES="lib/common/debug.c lib/common/entropy_common.c lib/common/error_private.c
 lib/common/fse_decompress.c lib/common/pool.c lib/common/threading.c
@@ -23,7 +23,7 @@ for f in $FILES; do
   nf=$(printf '%s\n' "$out" | grep -c ' error: ')
   [ "${1:-}" = -v ] && printf '%s\n' "$out" | grep ' error: '
   na=$("$CC" $FLAGS "$f" 2>&1 | grep -c ' error: ')
-  nw=$("$CC" ${FLAGS/ -w / } -mllvm -safe-c-ownership=false "$f" 2>&1 | grep -c ' warning: ')
+  nw=$("$CC" ${FLAGS/ -w / } "$f" 2>&1 | grep -c ' warning: ')
   printf '%6d %6d %6d %s\n' "$nf" "$na" "$nw" "$f"
   tf=$((tf + nf)); ta=$((ta + na)); tw=$((tw + nw))
 done

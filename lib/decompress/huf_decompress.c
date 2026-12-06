@@ -173,15 +173,23 @@ static size_t HUF_initFastDStream(BYTE const* __counted_by(8) ip) {
  * iend [in] - The end of each input stream. ip[i] may cross iend[i],
  *             as long as it is above ilowest, but that indicates corruption.
  */
+/* Safe C: the pointers are _Unchecked. They point into the src and dst of the one
+ * call whose local this struct is; a view, which would check that, cannot hold arrays
+ * of pointers. The loops are audited kernels; the rest reads them through the
+ * HUF_args_xxx() accessors. */
 typedef struct {
-    BYTE const* __bidi_indexable ip[4];
-    BYTE* __bidi_indexable op[4];
+    BYTE const* _Unchecked __bidi_indexable ip[4];
+    BYTE* _Unchecked __bidi_indexable op[4];
     U64 bits[4];
-    HUF_DTable const* __bidi_indexable dt;   /* the cells after the DTableDesc */
-    BYTE const* __bidi_indexable ilowest;
-    BYTE* __bidi_indexable oend;
-    BYTE const* __bidi_indexable iend[4];
+    HUF_DTable const* _Unchecked __bidi_indexable dt;   /* the cells after the DTableDesc */
+    BYTE const* _Unchecked __bidi_indexable ilowest;
+    BYTE* _Unchecked __bidi_indexable oend;
+    BYTE const* _Unchecked __bidi_indexable iend[4];
 } HUF_DecompressFastArgs;
+
+MEM_STATIC BYTE const* __bidi_indexable HUF_args_ip(HUF_DecompressFastArgs const* args, int stream) { __unsafe { return args->ip[stream]; } }
+MEM_STATIC BYTE const* __bidi_indexable HUF_args_iend(HUF_DecompressFastArgs const* args, int stream) { __unsafe { return args->iend[stream]; } }
+MEM_STATIC BYTE* __bidi_indexable HUF_args_op(HUF_DecompressFastArgs* args, int stream) { __unsafe { return args->op[stream]; } }
 
 typedef void (*HUF_DecompressFastLoopFn)(HUF_DecompressFastArgs*);
 
@@ -199,6 +207,9 @@ static size_t HUF_DecompressFastArgs_init(HUF_DecompressFastArgs* args, void* __
     const BYTE* const istart = MEM_cbytes(src, srcSize);
     BYTE* const ostart = MEM_bytes(dst, dstSize);
     BYTE* const oend = ZSTD_BYTES_END(ostart, dstSize);
+    const BYTE* iend0; const BYTE* iend1; const BYTE* iend2; const BYTE* iend3;
+    const BYTE* ip0; const BYTE* ip1; const BYTE* ip2; const BYTE* ip3;
+    BYTE* op3;
 
     /* The fast decoding loop assumes 64-bit little-endian.
      * This condition is false on x32.
@@ -228,10 +239,14 @@ static size_t HUF_DecompressFastArgs_init(HUF_DecompressFastArgs* args, void* __
         size_t const length2 = MEM_readLE16(istart+2);
         size_t const length3 = MEM_readLE16(istart+4);
         size_t const length4 = srcSize - (length1 + length2 + length3 + 6);
-        args->iend[0] = istart + 6;  /* jumpTable */
-        args->iend[1] = args->iend[0] + length1;
-        args->iend[2] = args->iend[1] + length2;
-        args->iend[3] = args->iend[2] + length3;
+        iend0 = istart + 6;  /* jumpTable */
+        iend1 = iend0 + length1;
+        iend2 = iend1 + length2;
+        iend3 = iend2 + length3;
+        args->iend[0] = iend0;
+        args->iend[1] = iend1;
+        args->iend[2] = iend2;
+        args->iend[3] = iend3;
 
         /* HUF_initFastDStream() requires this, and this small of an input
          * won't benefit from the ASM loop anyways.
@@ -241,19 +256,24 @@ static size_t HUF_DecompressFastArgs_init(HUF_DecompressFastArgs* args, void* __
         if (length4 > srcSize) return ERROR(corruption_detected);   /* overflow */
     }
     /* ip[] contains the position that is currently loaded into bits[]. */
-    args->ip[0] = args->iend[1] - sizeof(U64);
-    args->ip[1] = args->iend[2] - sizeof(U64);
-    args->ip[2] = args->iend[3] - sizeof(U64);
-    args->ip[3] = istart + srcSize - sizeof(U64);
+    ip0 = iend1 - sizeof(U64);
+    ip1 = iend2 - sizeof(U64);
+    ip2 = iend3 - sizeof(U64);
+    ip3 = istart + srcSize - sizeof(U64);
+    args->ip[0] = ip0;
+    args->ip[1] = ip1;
+    args->ip[2] = ip2;
+    args->ip[3] = ip3;
 
     /* op[] contains the output pointers. */
     args->op[0] = ostart;
-    args->op[1] = args->op[0] + (dstSize+3)/4;
-    args->op[2] = args->op[1] + (dstSize+3)/4;
-    args->op[3] = args->op[2] + (dstSize+3)/4;
+    args->op[1] = ostart + (dstSize+3)/4;
+    args->op[2] = ostart + 2*((dstSize+3)/4);
+    op3 = ostart + 3*((dstSize+3)/4);
+    args->op[3] = op3;
 
     /* No point to call the ASM loop for tiny outputs. */
-    if (args->op[3] >= oend)
+    if (op3 >= oend)
         return 0;
 
     /* bits[] is the bit container.
@@ -263,10 +283,10 @@ static size_t HUF_DecompressFastArgs_init(HUF_DecompressFastArgs* args, void* __
         * set, so that CountTrailingZeros(bits[]) can be used
         * to count how many bits we've consumed.
         */
-    args->bits[0] = HUF_initFastDStream(args->ip[0]);
-    args->bits[1] = HUF_initFastDStream(args->ip[1]);
-    args->bits[2] = HUF_initFastDStream(args->ip[2]);
-    args->bits[3] = HUF_initFastDStream(args->ip[3]);
+    args->bits[0] = HUF_initFastDStream(ip0);
+    args->bits[1] = HUF_initFastDStream(ip1);
+    args->bits[2] = HUF_initFastDStream(ip2);
+    args->bits[3] = HUF_initFastDStream(ip3);
 
     /* The decoders must be sure to never read beyond ilowest.
      * This is lower than iend[0], but allowing decoders to read
@@ -281,8 +301,13 @@ static size_t HUF_DecompressFastArgs_init(HUF_DecompressFastArgs* args, void* __
     return 1;
 }
 
-static size_t HUF_initRemainingDStream(BIT_DStream_t* bit, HUF_DecompressFastArgs const* args, int stream, BYTE* __bidi_indexable segmentEnd)
+/* `bit` already has the whole input as its buffer (BIT_DSTREAM_START() in the caller:
+ * a view gets its pointer where it is declared); this sets the position in it. */
+static size_t HUF_initRemainingDStream(BIT_DStream_t* bit, HUF_DecompressFastArgs const* args, int stream, BYTE* __bidi_indexable segmentEnd, BYTE const* __bidi_indexable ilowest)
 {
+    BYTE const* const ip = HUF_args_ip(args, stream);
+    BYTE const* const iend = HUF_args_iend(args, stream);
+    assert(ilowest == args->ilowest);
     /* Validate that we haven't overwritten. */
     if (args->op[stream] > segmentEnd)
         return ERROR(corruption_detected);
@@ -290,23 +315,16 @@ static size_t HUF_initRemainingDStream(BIT_DStream_t* bit, HUF_DecompressFastArg
      * iend[] when the stream is fully consumed. Compare distances rather than
      * forming iend[0] - 8, which can be before the compressed input.
      * No loaded word may precede ilowest. */
-    if (args->ip[stream] < args->ilowest
-        || (args->ip[stream] < args->iend[stream]
-            && (size_t)(args->iend[stream] - args->ip[stream]) > 8))
+    if (ip < ilowest
+        || (ip < iend
+            && (size_t)(iend - ip) > 8))
         return ERROR(corruption_detected);
 
     /* Construct the BIT_DStream_t. */
     assert(sizeof(size_t) == 8);
-    bit->bitContainer = MEM_readLEST(args->ip[stream]);
+    bit->bitContainer = MEM_readLEST(ip);
     bit->bitsConsumed = ZSTD_countTrailingZeros64(args->bits[stream]);
-#if defined(__SAFE_C__)   /* the stream is all of the input: ilowest's bounds */
-    {   const BYTE* const lo = args->ilowest;
-        size_t const size = (size_t)((const BYTE*)__builtin_get_pointer_upper_bound(lo) - lo);
-        BIT_DSTREAM_SET(bit, (const char*)lo, size, (size_t)(args->ip[stream] - lo));
-    }
-#else
-    BIT_DSTREAM_SET(bit, (const char*)args->ilowest, 0, (size_t)(args->ip[stream] - args->ilowest));
-#endif
+    BIT_DSTREAM_SETPOS(bit, (size_t)(ip - ilowest));
 
     return 0;
 }
@@ -391,14 +409,19 @@ typedef struct {
         BYTE huffWeight[HUF_SYMBOLVALUE_MAX + 1];
 } HUF_ReadDTableX1_Workspace;
 
+/* table and workspace cells as their typed entries (ZSTD_CAST_FN, mem.h) */
+ZSTD_CAST_FN(HUF_DTable_X1, const HUF_DEltX1, const HUF_DTable)
+ZSTD_CAST_FN(HUF_DTable_X1toBuild, HUF_DEltX1, HUF_DTable)
+ZSTD_CAST_FN(HUF_ReadDTableX1_Workspace_of, HUF_ReadDTableX1_Workspace, U32)
+
 size_t HUF_readDTableX1_wksp(HUF_DTable* __counted_by(HUF_DTABLE_CAPACITY) DTable, const void* __sized_by(srcSize) src, size_t srcSize, void* __sized_by(wkspSize) workSpace, size_t wkspSize, int flags)
 {
     U32 tableLog = 0;
     U32 nbSymbols = 0;
     size_t iSize;
     HUF_DTable* const dtPtr = DTable + 1;
-    HUF_DEltX1* const dt = (HUF_DEltX1*)dtPtr;
-    HUF_ReadDTableX1_Workspace* wksp = (HUF_ReadDTableX1_Workspace*)MEM_u32s(workSpace, wkspSize);
+    HUF_DEltX1* const dt = HUF_DTable_X1toBuild(dtPtr);
+    HUF_ReadDTableX1_Workspace* wksp = HUF_ReadDTableX1_Workspace_of(MEM_u32s(workSpace, wkspSize));
 
     DEBUG_STATIC_ASSERT(HUF_DECOMPRESS_WORKSPACE_SIZE >= sizeof(*wksp));
     if (sizeof(*wksp) > wkspSize) return ERROR(tableLog_tooLarge);
@@ -589,12 +612,12 @@ HUF_decompress1X1_usingDTable_internal_body(
     BYTE* op = MEM_bytes(dst, dstSize);
     BYTE* const oend = ZSTD_BYTES_END(op, dstSize);
     HUF_DTable const* const dtPtr = DTable + 1;
-    const HUF_DEltX1* const dt = (const HUF_DEltX1*)dtPtr;
+    const HUF_DEltX1* const dt = HUF_DTable_X1(dtPtr);
     BIT_DStream_t bitD;
     DTableDesc const dtd = HUF_getDTableDesc(DTable);
     U32 const dtLog = dtd.tableLog;
 
-    CHECK_F( BIT_initDStream(&bitD, cSrc, cSrcSize) );
+    CHECK_F( BIT_INIT_DSTREAM(bitD, cSrc, cSrcSize) );
 
     HUF_decodeStreamX1(op, &bitD, oend, dt, dtLog);
 
@@ -622,7 +645,7 @@ HUF_decompress4X1_usingDTable_internal_body(
         BYTE* const oend = ostart + dstSize;
         BYTE* const olimit = oend - 3;
         HUF_DTable const* const dtPtr = DTable + 1;
-        const HUF_DEltX1* const dt = (const HUF_DEltX1*)dtPtr;
+        const HUF_DEltX1* const dt = HUF_DTable_X1(dtPtr);
 
         /* Init */
         BIT_DStream_t bitD1;
@@ -652,10 +675,10 @@ HUF_decompress4X1_usingDTable_internal_body(
         if (length4 > cSrcSize) return ERROR(corruption_detected);   /* overflow */
         if (opStart4 > oend) return ERROR(corruption_detected);      /* overflow */
         assert(dstSize >= 6); /* validated above */
-        CHECK_F( BIT_initDStream(&bitD1, istart1, length1) );
-        CHECK_F( BIT_initDStream(&bitD2, istart2, length2) );
-        CHECK_F( BIT_initDStream(&bitD3, istart3, length3) );
-        CHECK_F( BIT_initDStream(&bitD4, istart4, length4) );
+        CHECK_F( BIT_INIT_DSTREAM(bitD1, istart1, length1) );
+        CHECK_F( BIT_INIT_DSTREAM(bitD2, istart2, length2) );
+        CHECK_F( BIT_INIT_DSTREAM(bitD3, istart3, length3) );
+        CHECK_F( BIT_INIT_DSTREAM(bitD4, istart4, length4) );
 
         /* up to 16 symbols per loop (4 symbols per stream) in 64-bit mode */
         if ((size_t)(oend - op4) >= sizeof(size_t)) {
@@ -733,12 +756,15 @@ HUF_ASM_DECL void HUF_decompress4X1_usingDTable_internal_fast_asm_loop(HUF_Decom
 #if defined(__SAFE_C__)
 #  define HUF_KREAD64(p) MEM_read64(__unsafe_forge_bidi_indexable(const BYTE*, (p), 8))
 #  define HUF_KWRITE16(p, v) MEM_write16(__unsafe_forge_bidi_indexable(BYTE*, (p), 2), (v))
+#  define HUF_KREADLE32(p) MEM_readLE32(__unsafe_forge_bidi_indexable(const BYTE*, (p), 4))
 #else
 #  define HUF_KREAD64(p) MEM_read64(p)
 #  define HUF_KWRITE16(p, v) MEM_write16((p), (v))
+#  define HUF_KREADLE32(p) MEM_readLE32(p)
 #endif
 
-/* Safe C kernel: in bounds by the loop's own limits, set before each pass from the
+/* Safe C kernel (a function marked __unsafe, every pointer in it raw, so nothing in it
+ * is checked): in bounds by the loop's own limits, set before each pass from the
  * pointers HUF_DecompressFastArgs_init() made (checked, within dst and src). A pass
  * writes 5 bytes per stream and reads 8 at ip[s] after moving it back at most 7;
  * olimit = op[3] + 5 * min((oend - op[3]) / 5, (ip[0] - ilowest) / 7) keeps
@@ -746,13 +772,13 @@ HUF_ASM_DECL void HUF_decompress4X1_usingDTable_internal_fast_asm_loop(HUF_Decom
  * op[s] <= op[s+1] because init laid the segments out in order and all advance by 5,
  * and ip[s] only moves down. dtable[] is read at bits >> 53 < 2^11 cells, and the
  * fast path runs only on tables of 2^11 cells (dtLog == HUF_DECODER_FAST_TABLELOG). */
-ZSTD_SAFEC_KERNEL static HUF_FAST_BMI2_ATTRS
+ZSTD_SAFEC_TRUSTED static HUF_FAST_BMI2_ATTRS
 void HUF_decompress4X1_usingDTable_internal_fast_c_loop(HUF_DecompressFastArgs* args)
 {
     U64 bits[4];
     BYTE const* __unsafe_indexable ip[4];
     BYTE* __unsafe_indexable op[4];
-    U16 const* const dtable = (U16 const*)args->dt;
+    U16 const* __unsafe_indexable const dtable = (U16 const*)args->dt;
     BYTE* __unsafe_indexable const oend = args->oend;
     BYTE const* __unsafe_indexable const ilowest = args->ilowest;
 
@@ -917,10 +943,13 @@ HUF_decompress4X1_usingDTable_internal_fast(
                 segmentEnd += segmentSize;
             else
                 segmentEnd = oend;
-            FORWARD_IF_ERROR(HUF_initRemainingDStream(&bit, &args, i, segmentEnd), "corruption");
+            BIT_DSTREAM_START(bit, cSrc, cSrcSize);
+            FORWARD_IF_ERROR(HUF_initRemainingDStream(&bit, &args, i, segmentEnd, ilowest), "corruption");
             /* Decompress and validate that we've produced exactly the expected length. */
-            args.op[i] += HUF_decodeStreamX1(args.op[i], &bit, segmentEnd, (HUF_DEltX1 const*)dt, HUF_DECODER_FAST_TABLELOG);
-            if (args.op[i] != segmentEnd) return ERROR(corruption_detected);
+            {   BYTE* const op = HUF_args_op(&args, i);
+                size_t const decoded = HUF_decodeStreamX1(op, &bit, segmentEnd, HUF_DTable_X1(dt), HUF_DECODER_FAST_TABLELOG);
+                if (op + decoded != segmentEnd) return ERROR(corruption_detected);
+            }
         }
     }
 
@@ -1209,6 +1238,10 @@ typedef struct {
     U32 calleeWksp[HUF_READ_STATS_WORKSPACE_SIZE_U32];
 } HUF_ReadDTableX2_Workspace;
 
+ZSTD_CAST_FN(HUF_DTable_X2, const HUF_DEltX2, const HUF_DTable)
+ZSTD_CAST_FN(HUF_DTable_X2toBuild, HUF_DEltX2, HUF_DTable)
+ZSTD_CAST_FN(HUF_ReadDTableX2_Workspace_of, HUF_ReadDTableX2_Workspace, U32)
+
 size_t HUF_readDTableX2_wksp(HUF_DTable* __counted_by(HUF_DTABLE_CAPACITY) DTable,
                        const void* __sized_by(srcSize) src, size_t srcSize,
                              void* __sized_by(wkspSize) workSpace, size_t wkspSize, int flags)
@@ -1218,10 +1251,10 @@ size_t HUF_readDTableX2_wksp(HUF_DTable* __counted_by(HUF_DTABLE_CAPACITY) DTabl
     U32 maxTableLog = dtd.maxTableLog;
     size_t iSize;
     HUF_DTable* const dtPtr = DTable + 1;   /* force compiler to avoid strict-aliasing */
-    HUF_DEltX2* const dt = (HUF_DEltX2*)dtPtr;
+    HUF_DEltX2* const dt = HUF_DTable_X2toBuild(dtPtr);
     U32 *rankStart;
 
-    HUF_ReadDTableX2_Workspace* const wksp = (HUF_ReadDTableX2_Workspace*)MEM_u32s(workSpace, wkspSize);
+    HUF_ReadDTableX2_Workspace* const wksp = HUF_ReadDTableX2_Workspace_of(MEM_u32s(workSpace, wkspSize));
 
     if (sizeof(*wksp) > wkspSize) return ERROR(GENERIC);
 
@@ -1348,7 +1381,8 @@ HUF_decodeStreamX2(BYTE* __bidi_indexable p, BIT_DStream_t* bitDPtr, BYTE* __bid
         if (dtLog <= 11 && MEM_64bits()) {
             /* up to 10 symbols at a time */
             /* For an 8-byte output, pEnd - 9 would precede the buffer. */
-            BYTE* const pLimit = (size_t)(pEnd - p) >= 10 ? pEnd - 9 : p;
+            /* from p on both paths: the ownership checker follows one pointer, not a choice of two */
+            BYTE* const pLimit = p + ((size_t)(pEnd - p) >= 10 ? (size_t)(pEnd - p) - 9 : 0);
             while ((BIT_reloadDStream(bitDPtr) == BIT_DStream_unfinished) & (p < pLimit)) {
                 HUF_DECODE_SYMBOLX2_0(p, bitDPtr);
                 HUF_DECODE_SYMBOLX2_0(p, bitDPtr);
@@ -1393,13 +1427,13 @@ HUF_decompress1X2_usingDTable_internal_body(
     BIT_DStream_t bitD;
 
     /* Init */
-    CHECK_F( BIT_initDStream(&bitD, cSrc, cSrcSize) );
+    CHECK_F( BIT_INIT_DSTREAM(bitD, cSrc, cSrcSize) );
 
     /* decode */
     {   BYTE* const ostart = MEM_bytes(dst, dstSize);
         BYTE* const oend = ZSTD_BYTES_END(ostart, dstSize);
         HUF_DTable const* const dtPtr = DTable + 1;   /* force compiler to not use strict-aliasing */
-        const HUF_DEltX2* const dt = (const HUF_DEltX2*)dtPtr;
+        const HUF_DEltX2* const dt = HUF_DTable_X2(dtPtr);
         DTableDesc const dtd = HUF_getDTableDesc(DTable);
         HUF_decodeStreamX2(ostart, &bitD, oend, dt, dtd.tableLog);
     }
@@ -1429,7 +1463,7 @@ HUF_decompress4X2_usingDTable_internal_body(
         BYTE* const oend = ostart + dstSize;
         BYTE* const olimit = oend - (sizeof(size_t)-1);
         HUF_DTable const* const dtPtr = DTable + 1;
-        const HUF_DEltX2* const dt = (const HUF_DEltX2*)dtPtr;
+        const HUF_DEltX2* const dt = HUF_DTable_X2(dtPtr);
 
         /* Init */
         BIT_DStream_t bitD1;
@@ -1459,10 +1493,10 @@ HUF_decompress4X2_usingDTable_internal_body(
         if (length4 > cSrcSize) return ERROR(corruption_detected);  /* overflow */
         if (opStart4 > oend) return ERROR(corruption_detected);     /* overflow */
         assert(dstSize >= 6 /* validated above */);
-        CHECK_F( BIT_initDStream(&bitD1, istart1, length1) );
-        CHECK_F( BIT_initDStream(&bitD2, istart2, length2) );
-        CHECK_F( BIT_initDStream(&bitD3, istart3, length3) );
-        CHECK_F( BIT_initDStream(&bitD4, istart4, length4) );
+        CHECK_F( BIT_INIT_DSTREAM(bitD1, istart1, length1) );
+        CHECK_F( BIT_INIT_DSTREAM(bitD2, istart2, length2) );
+        CHECK_F( BIT_INIT_DSTREAM(bitD3, istart3, length3) );
+        CHECK_F( BIT_INIT_DSTREAM(bitD4, istart4, length4) );
 
         /* 16-32 symbols per loop (4-8 symbols per stream) */
         if ((size_t)(oend - op4) >= sizeof(size_t)) {
@@ -1561,14 +1595,14 @@ HUF_ASM_DECL void HUF_decompress4X2_usingDTable_internal_fast_asm_loop(HUF_Decom
  * (two per symbol), and iters = min over streams of (oend[s] - op[s]) / 10 and of
  * (ip[0] - ilowest) / 7, where oend[s] is the start of the next stream's segment
  * (args->oend for the last), so no stream writes into the next one's. */
-ZSTD_SAFEC_KERNEL static HUF_FAST_BMI2_ATTRS
+ZSTD_SAFEC_TRUSTED static HUF_FAST_BMI2_ATTRS
 void HUF_decompress4X2_usingDTable_internal_fast_c_loop(HUF_DecompressFastArgs* args)
 {
     U64 bits[4];
     BYTE const* __unsafe_indexable ip[4];
     BYTE* __unsafe_indexable op[4];
     BYTE* __unsafe_indexable oend[4];
-    HUF_DEltX2 const* const dtable = (HUF_DEltX2 const*)args->dt;
+    HUF_DEltX2 const* __unsafe_indexable const dtable = (HUF_DEltX2 const*)args->dt;
     BYTE const* __unsafe_indexable const ilowest = args->ilowest;
 
     /* Copy the arguments to local registers. */
@@ -1648,7 +1682,7 @@ void HUF_decompress4X2_usingDTable_internal_fast_c_loop(HUF_DecompressFastArgs* 
     do {                                                       \
         if ((_decode3) || (_stream) != 3) {                    \
             U64 const index = bits[(_stream)] >> 53;           \
-            size_t const entry = MEM_readLE32(&dtable[index]); \
+            size_t const entry = HUF_KREADLE32(&dtable[index]); \
             HUF_KWRITE16(op[(_stream)], (U16)entry);            \
             bits[(_stream)] <<= (entry >> 16) & 0x3F;          \
             op[(_stream)] += entry >> 24;                      \
@@ -1762,10 +1796,13 @@ HUF_decompress4X2_usingDTable_internal_fast(
                 segmentEnd += segmentSize;
             else
                 segmentEnd = oend;
-            FORWARD_IF_ERROR(HUF_initRemainingDStream(&bit, &args, i, segmentEnd), "corruption");
-            args.op[i] += HUF_decodeStreamX2(args.op[i], &bit, segmentEnd, (HUF_DEltX2 const*)dt, HUF_DECODER_FAST_TABLELOG);
-            if (args.op[i] != segmentEnd)
-                return ERROR(corruption_detected);
+            BIT_DSTREAM_START(bit, cSrc, cSrcSize);
+            FORWARD_IF_ERROR(HUF_initRemainingDStream(&bit, &args, i, segmentEnd, ilowest), "corruption");
+            {   BYTE* const op = HUF_args_op(&args, i);
+                size_t const decoded = HUF_decodeStreamX2(op, &bit, segmentEnd, HUF_DTable_X2(dt), HUF_DECODER_FAST_TABLELOG);
+                if (op + decoded != segmentEnd)
+                    return ERROR(corruption_detected);
+            }
         }
     }
 

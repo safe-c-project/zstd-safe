@@ -437,11 +437,20 @@ MEM_STATIC void MEM_check(void) { DEBUG_STATIC_ASSERT((sizeof(size_t)==4) || (si
  * Trusted (Safe C): a `void*` could point at memory that holds pointers. The API says
  * these buffers hold bytes, and zstd's workspaces are its own integer scratch memory,
  * 4-byte aligned as documented. Other compilers: casts. */
+/* ZSTD_CAST_FN(name, To, From) defines `name(p)`: p as a To*, with p's bounds.
+ * Safe C: its ownership checker has no rule for a cast between pointers to different
+ * types, even ones that hold no pointers, and asks for the cast to be in a function
+ * marked __unsafe. Use it only between types that hold no pointers and where From is
+ * aligned for To (zstd's tables and workspaces are U32 or wider). */
+#define ZSTD_CAST_FN(name, To, From) \
+    ZSTD_SAFEC_TRUSTED MEM_STATIC To* __bidi_indexable name(From* __bidi_indexable p) { return (To*)p; }
+
 #if defined(__SAFE_C__)
 MEM_STATIC BYTE* __counted_by(size)
 MEM_bytes(void* _Nullable __sized_by_or_null(size) p, size_t size)
 {
-    static _Thread_local BYTE MEM_noBytes[1];
+    /* never read or written: the view of it is empty */
+    static const BYTE MEM_noBytes[1] = { 0 };
     if (p == NULL) __unsafe { return __unsafe_forge_bidi_indexable(BYTE*, MEM_noBytes, 0); }
     __unsafe { return __unsafe_forge_bidi_indexable(BYTE*, p, size); }
 }

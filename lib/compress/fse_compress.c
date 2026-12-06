@@ -561,7 +561,7 @@ static size_t FSE_compress_usingCTable_generic (void* dst, size_t dstSize,
 
     /* init */
     if (srcSize <= 2) return 0;
-    { size_t const initError = BIT_initCStream(&bitC, dst, dstSize);
+    { size_t const initError = BIT_INIT_CSTREAM(bitC, dst, dstSize);
       if (FSE_isError(initError)) return 0; /* not enough space available to write a bitstream */ }
 
 #define FSE_FLUSHBITS(s)  (fast ? BIT_flushBitsFast(s) : BIT_flushBits(s))

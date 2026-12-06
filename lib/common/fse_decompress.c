@@ -56,9 +56,11 @@
 #define FSE_FUNCTION_NAME(X,Y) FSE_CAT(X,Y)
 #define FSE_TYPE_NAME(X,Y) FSE_CAT(X,Y)
 
+ZSTD_CAST_FN(FSE_DTable_cellsToBuild, FSE_DECODE_TYPE, FSE_DTable)
+
 static size_t FSE_buildDTable_internal(FSE_DTable* __counted_by(FSE_DTABLE_SIZE_U32(tableLog)) dt, const short* __counted_by(maxSymbolValue + 1) normalizedCounter, unsigned maxSymbolValue, unsigned tableLog, void* __sized_by(wkspSize) workSpace, size_t wkspSize)
 {
-    FSE_DECODE_TYPE* const tableDecode = (FSE_DECODE_TYPE*) (dt+1);   /* because *dt is unsigned, 32-bits aligned on 32-bits */
+    FSE_DECODE_TYPE* const tableDecode = FSE_DTable_cellsToBuild(dt+1);   /* because *dt is unsigned, 32-bits aligned on 32-bits */
     U16* symbolNext = (U16*)MEM_u32s(workSpace, wkspSize);
     BYTE* spread = (BYTE*)(symbolNext + maxSymbolValue + 1);
 
@@ -185,10 +187,10 @@ FORCE_INLINE_TEMPLATE size_t FSE_decompress_usingDTable_generic(
     FSE_DState_t state2;
 
     /* Init */
-    CHECK_F(BIT_initDStream(&bitD, cSrc, cSrcSize));
+    CHECK_F(BIT_INIT_DSTREAM(bitD, cSrc, cSrcSize));
 
-    FSE_initDState(&state1, &bitD, dt);
-    FSE_initDState(&state2, &bitD, dt);
+    FSE_INIT_DSTATE(state1, &bitD, dt);
+    FSE_INIT_DSTATE(state2, &bitD, dt);
 
     RETURN_ERROR_IF(BIT_reloadDStream(&bitD)==BIT_DStream_overflow, corruption_detected, "");
 
@@ -239,6 +241,8 @@ typedef struct {
     short ncount[FSE_MAX_SYMBOL_VALUE + 1];
 } FSE_DecompressWksp;
 
+ZSTD_CAST_FN(FSE_DecompressWksp_of, FSE_DecompressWksp, U32)
+
 
 FORCE_INLINE_TEMPLATE size_t FSE_decompress_wksp_body(
         void* __sized_by(dstCapacity) dst, size_t dstCapacity,
@@ -252,7 +256,7 @@ FORCE_INLINE_TEMPLATE size_t FSE_decompress_wksp_body(
     unsigned tableLog;
     unsigned maxSymbolValue = FSE_MAX_SYMBOL_VALUE;
     U32* const ws = MEM_u32s(workSpace, wkspSize);
-    FSE_DecompressWksp* const wksp = (FSE_DecompressWksp*)ws;
+    FSE_DecompressWksp* const wksp = FSE_DecompressWksp_of(ws);
     size_t const dtablePos = sizeof(FSE_DecompressWksp) / sizeof(FSE_DTable);
     FSE_DTable* const dtable = ws + dtablePos;
 
@@ -275,12 +279,13 @@ FORCE_INLINE_TEMPLATE size_t FSE_decompress_wksp_body(
     if (FSE_DECOMPRESS_WKSP_SIZE(tableLog, maxSymbolValue) > wkspSize) return ERROR(tableLog_tooLarge);
     assert(sizeof(*wksp) + FSE_DTABLE_SIZE(tableLog) <= wkspSize);
     {   size_t const used = sizeof(*wksp) + FSE_DTABLE_SIZE(tableLog);
+        BYTE* const wsBytes = (BYTE*)ws;
         CHECK_F( FSE_buildDTable_internal(dtable, wksp->ncount, maxSymbolValue, tableLog,
-                                          (BYTE*)ws + used, wkspSize - used) );
+                                          wsBytes + used, wkspSize - used) );
     }
 
     {
-        const FSE_DTableHeader* DTableH = (const FSE_DTableHeader*)dtable;
+        const FSE_DTableHeader* DTableH = FSE_DTable_header(dtable);
         const U32 fastMode = DTableH->fastMode;
 
         /* select fast mode (static) */

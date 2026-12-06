@@ -30,6 +30,18 @@
 #  define ZSTD_SAFEC_TRUSTED
 #endif
 
+/* ZSTD_TAKE(field) : the owner in a field, moved out to be freed or handed on. Safe C
+ * leaves the field NULL (_Take); other compilers read it, so the code still sets the
+ * field to NULL itself where it did. ZSTD_LET_GO(p) : an owner dropped on purpose
+ * (memory the caller, not the heap, provides). */
+#if defined(__SAFE_C__)
+#  define ZSTD_TAKE(field) _Take(field)
+#  define ZSTD_LET_GO(p) ((void)_Take(p))
+#else
+#  define ZSTD_TAKE(field) (field)
+#  define ZSTD_LET_GO(p) ((void)sizeof(p))
+#endif
+
 /* ZSTD_SAFEC_INDEX_CHECK(i, n) : Safe C traps unless i < n. Written out before array
  * accesses in hot loops: the optimizer drops the pointer-form checks of an access that
  * an integer index check dominates, and does not fold them otherwise. Nothing for other
@@ -188,6 +200,7 @@
 
 #define CACHELINE_SIZE 64
 
+#if !defined(__SAFE_C__)
 #define PREFETCH_AREA(p, s)                              \
     do {                                                 \
         const char* const _ptr = (const char*)(p);       \
@@ -197,6 +210,24 @@
             PREFETCH_L2(_ptr + _pos);                    \
         }                                                \
     } while (0)
+#else
+/* Safe C has no ownership rule for a prefetch, nor for the cast in PREFETCH_AREA, so
+ * they go through these. A prefetch is a hint: it reads nothing the program can see
+ * and does not fault, whatever the address. */
+ZSTD_SAFEC_TRUSTED static inline __attribute__((always_inline, unused)) void ZSTD_prefetchL1(const void* __bidi_indexable p) { PREFETCH_L1(p); }
+ZSTD_SAFEC_TRUSTED static inline __attribute__((always_inline, unused)) void ZSTD_prefetchL2(const void* __bidi_indexable p) { PREFETCH_L2(p); }
+ZSTD_SAFEC_TRUSTED static inline __attribute__((always_inline, unused)) void ZSTD_prefetchArea(const void* __bidi_indexable p, size_t size)
+{
+    const char* __bidi_indexable const ptr = (const char* __bidi_indexable)p;
+    size_t pos;
+    for (pos=0; pos<size; pos+=CACHELINE_SIZE) PREFETCH_L2(ptr + pos);
+}
+#  undef PREFETCH_L1
+#  undef PREFETCH_L2
+#  define PREFETCH_L1(ptr) ZSTD_prefetchL1(ptr)
+#  define PREFETCH_L2(ptr) ZSTD_prefetchL2(ptr)
+#  define PREFETCH_AREA(p, s) ZSTD_prefetchArea(p, s)
+#endif
 
 /* vectorization
  * older GCC (pre gcc-4.3 picked as the cutoff) uses a different syntax,

@@ -657,7 +657,7 @@ typedef struct XXH32_state_s XXH32_state_t;
  *
  * @note Must be freed with XXH32_freeState().
  */
-XXH_PUBLIC_API XXH_MALLOCF XXH32_state_t* XXH_NULLABLE XXH32_createState(void);
+XXH_PUBLIC_API XXH_MALLOCF XXH32_state_t* _Owned XXH_NULLABLE XXH32_createState(void);
 /*!
  * @brief Frees an @ref XXH32_state_t.
  *
@@ -668,7 +668,7 @@ XXH_PUBLIC_API XXH_MALLOCF XXH32_state_t* XXH_NULLABLE XXH32_createState(void);
  * @note @p statePtr must be allocated with XXH32_createState().
  *
  */
-XXH_PUBLIC_API XXH_errorcode  XXH32_freeState(XXH32_state_t* XXH_NULLABLE statePtr);
+XXH_PUBLIC_API XXH_errorcode  XXH32_freeState(XXH32_state_t* _Owned XXH_NULLABLE statePtr);
 /*!
  * @brief Copies one @ref XXH32_state_t to another.
  *
@@ -926,7 +926,7 @@ typedef struct XXH64_state_s XXH64_state_t;   /* incomplete type */
  *
  * @note Must be freed with XXH64_freeState().
  */
-XXH_PUBLIC_API XXH_MALLOCF XXH64_state_t* XXH_NULLABLE XXH64_createState(void);
+XXH_PUBLIC_API XXH_MALLOCF XXH64_state_t* _Owned XXH_NULLABLE XXH64_createState(void);
 
 /*!
  * @brief Frees an @ref XXH64_state_t.
@@ -937,7 +937,7 @@ XXH_PUBLIC_API XXH_MALLOCF XXH64_state_t* XXH_NULLABLE XXH64_createState(void);
  *
  * @note @p statePtr must be allocated with XXH64_createState().
  */
-XXH_PUBLIC_API XXH_errorcode  XXH64_freeState(XXH64_state_t* XXH_NULLABLE statePtr);
+XXH_PUBLIC_API XXH_errorcode  XXH64_freeState(XXH64_state_t* _Owned XXH_NULLABLE statePtr);
 
 /*!
  * @brief Copies one @ref XXH64_state_t to another.
@@ -2343,13 +2343,13 @@ extern "C" {
 #if defined(__SAFE_C__)
 __attribute__((alloc_size(1)))  /* Safe C: callers get the bounds asked for */
 #endif
-static XXH_MALLOCF void* XXH_NULLABLE XXH_malloc(size_t s) { return malloc(s); }
+static XXH_MALLOCF void* _Owned XXH_NULLABLE XXH_malloc(size_t s) { return malloc(s); }
 
 /*!
  * @internal
  * @brief Modify this function to use a different routine than free().
  */
-static void XXH_free(void* XXH_NULLABLE p) { free(p); }
+static void XXH_free(void* _Owned XXH_NULLABLE p) { free(p); }
 
 #if defined (__cplusplus)
 } /* extern "C" */
@@ -2364,9 +2364,12 @@ extern "C" {
  * @internal
  * @brief Modify this function to use a different routine than memcpy().
  */
-static void* XXH_memcpy(void* __sized_by(size) dest, const void* __sized_by(size) src, size_t size)
+/* Returns nothing: under Safe C, memcpy()'s result converted to a plain `void*`
+ * result traps when size is 0 (a pointer to one object cannot be at the end of its
+ * bounds). No caller used the result. */
+static void XXH_memcpy(void* __sized_by(size) dest, const void* __sized_by(size) src, size_t size)
 {
-    return memcpy(dest,src,size);
+    memcpy(dest,src,size);
 }
 
 #if defined (__cplusplus)
@@ -3126,12 +3129,12 @@ XXH_PUBLIC_API XXH32_hash_t XXH32 (const void* XXH_NULLABLE __sized_by_or_null(l
 /*******   Hash streaming   *******/
 #ifndef XXH_NO_STREAM
 /*! @ingroup XXH32_family */
-XXH_PUBLIC_API XXH32_state_t* XXH_NULLABLE XXH32_createState(void)
+XXH_PUBLIC_API XXH32_state_t* _Owned XXH_NULLABLE XXH32_createState(void)
 {
     return (XXH32_state_t*)XXH_malloc(sizeof(XXH32_state_t));
 }
 /*! @ingroup XXH32_family */
-XXH_PUBLIC_API XXH_errorcode XXH32_freeState(XXH32_state_t* XXH_NULLABLE statePtr)
+XXH_PUBLIC_API XXH_errorcode XXH32_freeState(XXH32_state_t* _Owned XXH_NULLABLE statePtr)
 {
     XXH_free(statePtr);
     return XXH_OK;
@@ -3172,13 +3175,15 @@ XXH32_update(XXH32_state_t* state, const void* XXH_NULLABLE __sized_by_or_null(l
         state->large_len |= (XXH32_hash_t)((len>=16) | (state->total_len_32>=16));
 
         if (state->memsize + len < 16)  {   /* fill in tmp buffer */
-            XXH_memcpy((xxh_u8*)(state->mem32) + state->memsize, input, len);
+            { xxh_u8* const mem = (xxh_u8*)state->mem32;   /* a local: the ownership checker rejects the cast as an argument */
+              XXH_memcpy(mem + state->memsize, input, len); }
             state->memsize += (XXH32_hash_t)len;
             return XXH_OK;
         }
 
         if (state->memsize) {   /* some data left from previous update */
-            XXH_memcpy((xxh_u8*)(state->mem32) + state->memsize, input, 16-state->memsize);
+            { xxh_u8* const mem = (xxh_u8*)state->mem32;   /* a local: the ownership checker rejects the cast as an argument */
+              XXH_memcpy(mem + state->memsize, input, 16-state->memsize); }
             {   const xxh_u32* p32 = state->mem32;
                 state->v[0] = XXH32_round(state->v[0], XXH_readLE32(p32)); p32++;
                 state->v[1] = XXH32_round(state->v[1], XXH_readLE32(p32)); p32++;
@@ -3574,12 +3579,12 @@ XXH_PUBLIC_API XXH64_hash_t XXH64 (XXH_NOESCAPE const void* XXH_NULLABLE __sized
 /*******   Hash Streaming   *******/
 #ifndef XXH_NO_STREAM
 /*! @ingroup XXH64_family*/
-XXH_PUBLIC_API XXH64_state_t* XXH_NULLABLE XXH64_createState(void)
+XXH_PUBLIC_API XXH64_state_t* _Owned XXH_NULLABLE XXH64_createState(void)
 {
     return (XXH64_state_t*)XXH_malloc(sizeof(XXH64_state_t));
 }
 /*! @ingroup XXH64_family */
-XXH_PUBLIC_API XXH_errorcode XXH64_freeState(XXH64_state_t* XXH_NULLABLE statePtr)
+XXH_PUBLIC_API XXH_errorcode XXH64_freeState(XXH64_state_t* _Owned XXH_NULLABLE statePtr)
 {
     XXH_free(statePtr);
     return XXH_OK;
@@ -3628,13 +3633,15 @@ XXH64_update (XXH_NOESCAPE XXH64_state_t* state, XXH_NOESCAPE const void* XXH_NU
         state->total_len += len;
 
         if (state->memsize + len < 32) {  /* fill in tmp buffer */
-            XXH_memcpy(((xxh_u8*)state->mem64) + state->memsize, p, len);
+            { xxh_u8* const mem = (xxh_u8*)state->mem64;   /* a local: the ownership checker rejects the cast as an argument */
+              XXH_memcpy(mem + state->memsize, p, len); }
             state->memsize += (xxh_u32)len;
             return XXH_OK;
         }
 
         if (state->memsize) {   /* tmp buffer is full */
-            XXH_memcpy(((xxh_u8*)state->mem64) + state->memsize, input, 32-state->memsize);
+            { xxh_u8* const mem = (xxh_u8*)state->mem64;   /* a local: the ownership checker rejects the cast as an argument */
+              XXH_memcpy(mem + state->memsize, input, 32-state->memsize); }
             state->v[0] = XXH64_round(state->v[0], XXH_readLE64(state->mem64+0));
             state->v[1] = XXH64_round(state->v[1], XXH_readLE64(state->mem64+1));
             state->v[2] = XXH64_round(state->v[2], XXH_readLE64(state->mem64+2));

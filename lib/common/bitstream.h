@@ -53,15 +53,60 @@ typedef size_t BitContainerType;
  * A critical property of these streams is that they encode and decode in **reverse** direction.
  * So the first bit sequence you add will be the last to be read, like a LIFO stack.
  */
+#if defined(__SAFE_C__)
+/* Safe C: the stream is a view (it borrows the destination): a counted buffer and
+ * positions in it, as BIT_DStream_t below. */
+typedef struct _View {
+    BitContainerType bitContainer;
+    unsigned bitPos;
+    char* __counted_by(capacity) startPtr;
+    size_t capacity;
+    size_t pos;      /* the write position: startPtr + pos */
+    size_t endPos;   /* the last position a whole container can be written at */
+} BIT_CStream_t;
+#  define BIT_CSTREAM_START(b, dst, cap) ((b).startPtr = (char*)MEM_bytes(dst, cap), (b).capacity = (cap))
+#  define BIT_CSTREAM_INIT(b, end)   ((b)->pos = 0, (b)->endPos = (end))
+#  define BIT_CSTREAM_PTR(b)         &(b)->startPtr[(b)->pos]   /* no outer parentheses: asks/zstd/01 */
+#  define BIT_CSTREAM_ADVANCE(b, n)  ((b)->pos += (n))
+#  define BIT_CSTREAM_PAST_END(b)    ((b)->pos > (b)->endPos)
+#  define BIT_CSTREAM_AT_END(b)      ((b)->pos >= (b)->endPos)
+#  define BIT_CSTREAM_TO_END(b)      ((b)->pos = (b)->endPos)
+#  define BIT_CSTREAM_SIZE(b)        ((b)->pos)
+#  define BIT_CSTREAM_ROOM(b)        ((b)->endPos - (b)->pos)
+#  define BIT_CSTREAM_SPAN(b)        ((b)->endPos)
+#else
 typedef struct {
     BitContainerType bitContainer;
     unsigned bitPos;
-    char* __bidi_indexable startPtr;
-    char* __bidi_indexable ptr;
-    char* __bidi_indexable endPtr;
+    char* startPtr;
+    char* ptr;
+    char* endPtr;
 } BIT_CStream_t;
+#  define BIT_CSTREAM_START(b, dst, cap) ((b).startPtr = (char*)(dst))
+#  define BIT_CSTREAM_INIT(b, end)   ((b)->ptr = (b)->startPtr, (b)->endPtr = (b)->startPtr + (end))
+#  define BIT_CSTREAM_PTR(b)         ((b)->ptr)
+#  define BIT_CSTREAM_ADVANCE(b, n)  ((b)->ptr += (n))
+#  define BIT_CSTREAM_PAST_END(b)    ((b)->ptr > (b)->endPtr)
+#  define BIT_CSTREAM_AT_END(b)      ((b)->ptr >= (b)->endPtr)
+#  define BIT_CSTREAM_TO_END(b)      ((b)->ptr = (b)->endPtr)
+#  define BIT_CSTREAM_SIZE(b)        ((size_t)((b)->ptr - (b)->startPtr))
+#  define BIT_CSTREAM_ROOM(b)        ((b)->endPtr - (b)->ptr)
+#  define BIT_CSTREAM_SPAN(b)        ((b)->endPtr - (b)->startPtr)
+#endif
 
-MEM_STATIC size_t BIT_initCStream(BIT_CStream_t* bitC, void* __sized_by(dstCapacity) dstBuffer, size_t dstCapacity);
+/* A view gets its buffer in the function that declares it (under Safe C a callee
+ * cannot store one of its parameters into a view), so the init functions are macros:
+ * the buffer is set at the call site, then the function does the rest. They take
+ * the stream itself, not its address. */
+#define BIT_INIT_CSTREAM(bitC, dstBuffer, dstCapacity) \
+    (BIT_CSTREAM_START(bitC, dstBuffer, dstCapacity), BIT_initCStream_started(&(bitC), (dstCapacity)))
+MEM_STATIC size_t BIT_initCStream_started(BIT_CStream_t* bitC, size_t dstCapacity);
+#if !defined(__SAFE_C__)   /* the upstream call, for code outside the port (tests) */
+MEM_STATIC size_t BIT_initCStream(BIT_CStream_t* bitC, void* dstBuffer, size_t dstCapacity)
+{
+    return BIT_INIT_CSTREAM(*bitC, dstBuffer, dstCapacity);
+}
+#endif
 MEM_STATIC void   BIT_addBits(BIT_CStream_t* bitC, BitContainerType value, unsigned nbBits);
 MEM_STATIC void   BIT_flushBits(BIT_CStream_t* bitC);
 MEM_STATIC size_t BIT_closeCStream(BIT_CStream_t* bitC);
@@ -91,15 +136,16 @@ MEM_STATIC size_t BIT_closeCStream(BIT_CStream_t* bitC);
 /* Safe C: the stream is a counted buffer and a position in it. Wide pointers in this
  * struct would be copied through memory on every access, which keeps the decoders'
  * state out of registers; a counted pointer and two integers stay in registers. */
-typedef struct {
+typedef struct _View {
     BitContainerType bitContainer;
     unsigned bitsConsumed;
     size_t pos;                              /* the read position: start + pos */
     const char* __counted_by(size) start;
     size_t size;
 } BIT_DStream_t;
-#  define BIT_DSTREAM_SET(b, src, srcSize, p) ((b)->start = (src), (b)->size = (srcSize), (b)->pos = (p))
-#  define BIT_DSTREAM_PTR(b)      ((b)->start + (b)->pos)
+#  define BIT_DSTREAM_START(b, src, srcSize) ((b).start = (const char*)MEM_cbytes(src, srcSize), (b).size = (srcSize))
+#  define BIT_DSTREAM_SETPOS(b, p) ((b)->pos = (p))
+#  define BIT_DSTREAM_PTR(b)      &(b)->start[(b)->pos]   /* no outer parentheses: asks/zstd/01 */
 #  define BIT_DSTREAM_BACK(b, n)  ((b)->pos -= (n))
 #  define BIT_DSTREAM_DIST(b)     ((b)->pos)
 #  define BIT_DSTREAM_AT_START(b) ((b)->pos == 0)
@@ -113,7 +159,8 @@ typedef struct {
     const char* start;
     const char* limitPtr;
 } BIT_DStream_t;
-#  define BIT_DSTREAM_SET(b, src, srcSize, p) ((b)->start = (src), (b)->limitPtr = (src) + sizeof((b)->bitContainer), (b)->ptr = (src) + (p))
+#  define BIT_DSTREAM_START(b, src, srcSize) ((b).start = (const char*)(src))
+#  define BIT_DSTREAM_SETPOS(b, p) ((b)->limitPtr = (b)->start + sizeof((b)->bitContainer), (b)->ptr = (b)->start + (p))
 #  define BIT_DSTREAM_PTR(b)      ((b)->ptr)
 #  define BIT_DSTREAM_BACK(b, n)  ((b)->ptr -= (n))
 #  define BIT_DSTREAM_DIST(b)     ((size_t)((b)->ptr - (b)->start))
@@ -122,13 +169,23 @@ typedef struct {
 #  define BIT_DSTREAM_OVERFLOW(b) do { static const BitContainerType zeroFilled = 0; (b)->ptr = (const char*)&zeroFilled; /* aliasing is allowed for char */ } while (0)
 #endif
 
+/* see BIT_initCStream() above */
+#define BIT_INIT_DSTREAM(bitD, srcBuffer, srcSize) \
+    (BIT_DSTREAM_START(bitD, srcBuffer, srcSize), BIT_initDStream_started(&(bitD), (srcSize)))
+
 typedef enum { BIT_DStream_unfinished = 0,  /* fully refilled */
                BIT_DStream_endOfBuffer = 1, /* still some bits left in bitstream */
                BIT_DStream_completed = 2,   /* bitstream entirely consumed, bit-exact */
                BIT_DStream_overflow = 3     /* user requested more bits than present in bitstream */
     } BIT_DStream_status;  /* result of BIT_reloadDStream() */
 
-MEM_STATIC FORCE_INLINE_ATTR size_t BIT_initDStream(BIT_DStream_t* bitD, const void* __sized_by(srcSize) srcBuffer, size_t srcSize);
+MEM_STATIC FORCE_INLINE_ATTR size_t BIT_initDStream_started(BIT_DStream_t* bitD, size_t srcSize);
+#if !defined(__SAFE_C__)   /* the upstream call, for code outside the port (tests) */
+MEM_STATIC size_t BIT_initDStream(BIT_DStream_t* bitD, const void* srcBuffer, size_t srcSize)
+{
+    return BIT_INIT_DSTREAM(*bitD, srcBuffer, srcSize);
+}
+#endif
 FORCE_INLINE_TEMPLATE BitContainerType BIT_readBits(BIT_DStream_t* bitD, unsigned nbBits);
 FORCE_INLINE_TEMPLATE BIT_DStream_status BIT_reloadDStream(BIT_DStream_t* bitD);
 MEM_STATIC FORCE_INLINE_ATTR unsigned BIT_endOfDStream(const BIT_DStream_t* bitD);
@@ -174,16 +231,13 @@ static const unsigned BIT_mask[] = {
  *  `dstCapacity` must be > sizeof(size_t)
  *  @return : 0 if success,
  *            otherwise an error code (can be tested using ERR_isError()) */
-MEM_STATIC size_t BIT_initCStream(BIT_CStream_t* bitC,
-                                  void* __sized_by(dstCapacity) startPtr, size_t dstCapacity)
+MEM_STATIC size_t BIT_initCStream_started(BIT_CStream_t* bitC, size_t dstCapacity)
 {
     bitC->bitContainer = 0;
     bitC->bitPos = 0;
-    bitC->startPtr = (char*)MEM_bytes(startPtr, dstCapacity);
-    bitC->ptr = bitC->startPtr;
-    bitC->endPtr = bitC->startPtr;
+    BIT_CSTREAM_INIT(bitC, 0);
     if (dstCapacity <= sizeof(bitC->bitContainer)) return ERROR(dstSize_tooSmall);
-    bitC->endPtr = bitC->startPtr + dstCapacity - sizeof(bitC->bitContainer);
+    BIT_CSTREAM_INIT(bitC, dstCapacity - sizeof(bitC->bitContainer));
     return 0;
 }
 
@@ -234,9 +288,9 @@ MEM_STATIC void BIT_flushBitsFast(BIT_CStream_t* bitC)
 {
     size_t const nbBytes = bitC->bitPos >> 3;
     assert(bitC->bitPos < sizeof(bitC->bitContainer) * 8);
-    assert(bitC->ptr <= bitC->endPtr);
-    MEM_writeLEST(bitC->ptr, bitC->bitContainer);
-    bitC->ptr += nbBytes;
+    assert(!BIT_CSTREAM_PAST_END(bitC));
+    MEM_writeLEST(BIT_CSTREAM_PTR(bitC), bitC->bitContainer);
+    BIT_CSTREAM_ADVANCE(bitC, nbBytes);
     bitC->bitPos &= 7;
     bitC->bitContainer >>= nbBytes*8;
 }
@@ -250,10 +304,10 @@ MEM_STATIC void BIT_flushBits(BIT_CStream_t* bitC)
 {
     size_t const nbBytes = bitC->bitPos >> 3;
     assert(bitC->bitPos < sizeof(bitC->bitContainer) * 8);
-    assert(bitC->ptr <= bitC->endPtr);
-    MEM_writeLEST(bitC->ptr, bitC->bitContainer);
-    bitC->ptr += nbBytes;
-    if (bitC->ptr > bitC->endPtr) bitC->ptr = bitC->endPtr;
+    assert(!BIT_CSTREAM_PAST_END(bitC));
+    MEM_writeLEST(BIT_CSTREAM_PTR(bitC), bitC->bitContainer);
+    BIT_CSTREAM_ADVANCE(bitC, nbBytes);
+    if (BIT_CSTREAM_PAST_END(bitC)) BIT_CSTREAM_TO_END(bitC);
     bitC->bitPos &= 7;
     bitC->bitContainer >>= nbBytes*8;
 }
@@ -265,8 +319,8 @@ MEM_STATIC size_t BIT_closeCStream(BIT_CStream_t* bitC)
 {
     BIT_addBitsFast(bitC, 1, 1);   /* endMark */
     BIT_flushBits(bitC);
-    if (bitC->ptr >= bitC->endPtr) return 0; /* overflow detected */
-    return (size_t)(bitC->ptr - bitC->startPtr) + (bitC->bitPos > 0);
+    if (BIT_CSTREAM_AT_END(bitC)) return 0; /* overflow detected */
+    return BIT_CSTREAM_SIZE(bitC) + (bitC->bitPos > 0);
 }
 
 
@@ -279,23 +333,23 @@ MEM_STATIC size_t BIT_closeCStream(BIT_CStream_t* bitC)
  * `srcSize` must be the *exact* size of the bitStream, in bytes.
  * @return : size of stream (== srcSize), or an errorCode if a problem is detected
  */
-MEM_STATIC FORCE_INLINE_ATTR size_t BIT_initDStream(BIT_DStream_t* bitD, const void* __sized_by(srcSize) srcBuffer, size_t srcSize)
+MEM_STATIC FORCE_INLINE_ATTR size_t BIT_initDStream_started(BIT_DStream_t* bitD, size_t srcSize)
 {
-    const BYTE* const src = MEM_cbytes(srcBuffer, srcSize);
+    const BYTE* const src = (const BYTE*)bitD->start;
 #if defined(__SAFE_C__)
-    if (srcSize < 1) { BIT_DSTREAM_SET(bitD, (const char*)src, 0, 0); bitD->bitContainer = 0; bitD->bitsConsumed = 0; return ERROR(srcSize_wrong); }
+    if (srcSize < 1) { BIT_DSTREAM_SETPOS(bitD, 0); bitD->bitContainer = 0; bitD->bitsConsumed = 0; return ERROR(srcSize_wrong); }
 #else
     if (srcSize < 1) { ZSTD_memset(bitD, 0, sizeof(*bitD)); return ERROR(srcSize_wrong); }
 #endif
 
     if (srcSize >=  sizeof(bitD->bitContainer)) {  /* normal case */
-        BIT_DSTREAM_SET(bitD, (const char*)src, srcSize, srcSize - sizeof(bitD->bitContainer));
+        BIT_DSTREAM_SETPOS(bitD, srcSize - sizeof(bitD->bitContainer));
         bitD->bitContainer = MEM_readLEST(BIT_DSTREAM_PTR(bitD));
         { BYTE const lastByte = src[srcSize-1];
           bitD->bitsConsumed = lastByte ? 8 - ZSTD_highbit32(lastByte) : 0;  /* ensures bitsConsumed is always set */
           if (lastByte == 0) return ERROR(GENERIC); /* endMark not present */ }
     } else {
-        BIT_DSTREAM_SET(bitD, (const char*)src, srcSize, 0);
+        BIT_DSTREAM_SETPOS(bitD, 0);
         bitD->bitContainer = src[0];
         switch(srcSize)
         {

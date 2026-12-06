@@ -323,8 +323,8 @@ ZSTDLIB_API size_t ZSTD_compressCCtx(ZSTD_CCtx* cctx,
  *  This will make workload friendlier for system's memory.
  *  Use one context per thread for parallel execution. */
 typedef struct ZSTD_DCtx_s ZSTD_DCtx;
-ZSTDLIB_API ZSTD_DCtx* ZSTD_NULLABLE ZSTD_createDCtx(void);
-ZSTDLIB_API size_t     ZSTD_freeDCtx(ZSTD_DCtx* ZSTD_NULLABLE dctx);  /* accept NULL pointer */
+ZSTDLIB_API ZSTD_DCtx* ZSTD_OWNED ZSTD_NULLABLE ZSTD_createDCtx(void);
+ZSTDLIB_API size_t     ZSTD_freeDCtx(ZSTD_DCtx* ZSTD_OWNED ZSTD_NULLABLE dctx);  /* accept NULL pointer */
 
 /*! ZSTD_decompressDCtx() :
  *  Same as ZSTD_decompress(),
@@ -729,13 +729,13 @@ ZSTDLIB_API size_t ZSTD_DCtx_reset(ZSTD_DCtx* dctx, ZSTD_ResetDirective reset);
 ****************************/
 
 typedef struct ZSTD_inBuffer_s {
-  const void* ZSTD_NULLABLE ZSTD_SIZED_OR_NULL(size) src;    /**< start of input buffer */
+  const void* ZSTD_UNCHECKED ZSTD_NULLABLE ZSTD_SIZED_OR_NULL(size) src;    /**< start of input buffer */
   size_t size;        /**< size of input buffer */
   size_t pos;         /**< position where reading stopped. Will be updated. Necessarily 0 <= pos <= size */
 } ZSTD_inBuffer;
 
 typedef struct ZSTD_outBuffer_s {
-  void* ZSTD_NULLABLE ZSTD_SIZED_OR_NULL(size) dst;         /**< start of output buffer */
+  void* ZSTD_UNCHECKED ZSTD_NULLABLE ZSTD_SIZED_OR_NULL(size) dst;         /**< start of output buffer */
   size_t size;        /**< size of output buffer */
   size_t pos;         /**< position where writing stopped. Will be updated. Necessarily 0 <= pos <= size */
 } ZSTD_outBuffer;
@@ -938,8 +938,8 @@ ZSTDLIB_API size_t ZSTD_endStream(ZSTD_CStream* zcs, ZSTD_outBuffer* output);
 typedef ZSTD_DCtx ZSTD_DStream;  /**< DCtx and DStream are now effectively same object (>= v1.3.0) */
                                  /* For compatibility with versions <= v1.2.0, prefer differentiating them. */
 /*===== ZSTD_DStream management functions =====*/
-ZSTDLIB_API ZSTD_DStream* ZSTD_NULLABLE ZSTD_createDStream(void);
-ZSTDLIB_API size_t ZSTD_freeDStream(ZSTD_DStream* ZSTD_NULLABLE zds);  /* accept NULL pointer */
+ZSTDLIB_API ZSTD_DStream* ZSTD_OWNED ZSTD_NULLABLE ZSTD_createDStream(void);
+ZSTDLIB_API size_t ZSTD_freeDStream(ZSTD_DStream* ZSTD_OWNED ZSTD_NULLABLE zds);  /* accept NULL pointer */
 
 /*===== Streaming decompression functions =====*/
 
@@ -1055,19 +1055,19 @@ typedef struct ZSTD_DDict_s ZSTD_DDict;
 /*! ZSTD_createDDict() :
  *  Create a digested dictionary, ready to start decompression operation without startup delay.
  *  dictBuffer can be released after DDict creation, as its content is copied inside DDict. */
-ZSTDLIB_API ZSTD_DDict* ZSTD_NULLABLE ZSTD_createDDict(const void* ZSTD_NULLABLE ZSTD_SIZED_OR_NULL(dictSize) dictBuffer, size_t dictSize);
+ZSTDLIB_API ZSTD_DDict* ZSTD_OWNED ZSTD_NULLABLE ZSTD_createDDict(const void* ZSTD_NULLABLE ZSTD_SIZED_OR_NULL(dictSize) dictBuffer, size_t dictSize);
 
 /*! ZSTD_createDDict_byReference() : Requires v1.6.0+
  *  Create a digested dictionary, ready to start decompression operation without startup delay.
  *  Dictionary content is referenced, and therefore stays in dictBuffer.
  *  It is important that dictBuffer outlives DDict,
  *  it must remain read accessible throughout the lifetime of DDict */
-ZSTDLIB_API ZSTD_DDict* ZSTD_NULLABLE ZSTD_createDDict_byReference(const void* ZSTD_NULLABLE ZSTD_SIZED_OR_NULL(dictSize) dictBuffer, size_t dictSize);
+ZSTDLIB_API ZSTD_DDict* ZSTD_OWNED ZSTD_NULLABLE ZSTD_createDDict_byReference(const void* ZSTD_NULLABLE ZSTD_SIZED_OR_NULL(dictSize) dictBuffer, size_t dictSize);
 
 /*! ZSTD_freeDDict() :
  *  Function frees memory allocated with ZSTD_createDDict()
  *  If a NULL pointer is passed, no operation is performed. */
-ZSTDLIB_API size_t      ZSTD_freeDDict(ZSTD_DDict* ZSTD_NULLABLE ddict);
+ZSTDLIB_API size_t      ZSTD_freeDDict(ZSTD_DDict* ZSTD_OWNED ZSTD_NULLABLE ddict);
 
 /*! ZSTD_decompress_usingDDict() :
  *  Decompression using a digested Dictionary.
@@ -1941,26 +1941,33 @@ ZSTDLIB_STATIC_API const ZSTD_DDict* ZSTD_NULLABLE ZSTD_initStaticDDict(
  *  ZSTD_customMem is provided at creation time, using ZSTD_create*_advanced() variants listed below.
  *  All allocation/free operations will be completed using these custom variants instead of regular <stdlib.h> ones.
  */
-typedef void* (*ZSTD_allocFunction) (void* ZSTD_NULLABLE ZSTD_SIZED_OR_NULL(size) opaque, size_t size);
-typedef void  (*ZSTD_freeFunction) (void* opaque, void* address);
-typedef struct { ZSTD_allocFunction ZSTD_NULLABLE customAlloc; ZSTD_freeFunction ZSTD_NULLABLE customFree; void* ZSTD_NULLABLE opaque; } ZSTD_customMem;
+typedef void* ZSTD_NULLABLE (*ZSTD_allocFunction) (void* ZSTD_NULLABLE opaque, size_t size);
+typedef void  (*ZSTD_freeFunction) (void* ZSTD_NULLABLE opaque, void* ZSTD_NULLABLE address);
+/* Safe C: a view, the only kind of struct with a pointer that is passed by value. It
+ * borrows `opaque`; a context keeps its own copy (ZSTD_customMemStore, allocations.h),
+ * and zstd.h asks that `opaque` outlive every context made with it. */
+typedef struct ZSTD_VIEW { ZSTD_allocFunction ZSTD_NULLABLE customAlloc; ZSTD_freeFunction ZSTD_NULLABLE customFree; void* ZSTD_NULLABLE opaque; } ZSTD_customMem;
 #if defined(__clang__) && __clang_major__ >= 5
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wzero-as-null-pointer-constant"
 #endif
+#if defined(__SAFE_C__)   /* a view is not a global: the same value, made where it is used */
+#  define ZSTD_defaultCMem ((ZSTD_customMem){ NULL, NULL, NULL })
+#else
 static
 #ifdef __GNUC__
 __attribute__((__unused__))
 #endif
 ZSTD_customMem const ZSTD_defaultCMem = { NULL, NULL, NULL };  /**< this constant defers to stdlib's functions */
+#endif
 #if defined(__clang__) && __clang_major__ >= 5
 #pragma clang diagnostic pop
 #endif
 
 ZSTDLIB_STATIC_API ZSTD_CCtx* ZSTD_NULLABLE    ZSTD_createCCtx_advanced(ZSTD_customMem customMem);
 ZSTDLIB_STATIC_API ZSTD_CStream* ZSTD_NULLABLE ZSTD_createCStream_advanced(ZSTD_customMem customMem);
-ZSTDLIB_STATIC_API ZSTD_DCtx* ZSTD_NULLABLE    ZSTD_createDCtx_advanced(ZSTD_customMem customMem);
-ZSTDLIB_STATIC_API ZSTD_DStream* ZSTD_NULLABLE ZSTD_createDStream_advanced(ZSTD_customMem customMem);
+ZSTDLIB_STATIC_API ZSTD_DCtx* ZSTD_OWNED ZSTD_NULLABLE    ZSTD_createDCtx_advanced(ZSTD_customMem customMem);
+ZSTDLIB_STATIC_API ZSTD_DStream* ZSTD_OWNED ZSTD_NULLABLE ZSTD_createDStream_advanced(ZSTD_customMem customMem);
 
 ZSTDLIB_STATIC_API ZSTD_CDict* ZSTD_NULLABLE ZSTD_createCDict_advanced(const void* ZSTD_NULLABLE ZSTD_SIZED_OR_NULL(dictSize) dict, size_t dictSize,
                                                   ZSTD_dictLoadMethod_e dictLoadMethod,
@@ -1995,7 +2002,7 @@ ZSTDLIB_STATIC_API ZSTD_CDict* ZSTD_NULLABLE ZSTD_createCDict_advanced2(
     const ZSTD_CCtx_params* cctxParams,
     ZSTD_customMem customMem);
 
-ZSTDLIB_STATIC_API ZSTD_DDict* ZSTD_NULLABLE ZSTD_createDDict_advanced(
+ZSTDLIB_STATIC_API ZSTD_DDict* ZSTD_OWNED ZSTD_NULLABLE ZSTD_createDDict_advanced(
     const void* ZSTD_NULLABLE ZSTD_SIZED_OR_NULL(dictSize) dict, size_t dictSize,
     ZSTD_dictLoadMethod_e dictLoadMethod,
     ZSTD_dictContentType_e dictContentType,

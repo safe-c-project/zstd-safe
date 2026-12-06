@@ -24,11 +24,19 @@ extern "C" {
 #    define ZSTD_SIZED_OR_NULL(n) __sized_by_or_null(n)
 #    define ZSTD_NULLABLE         _Nullable
 #    define ZSTD_STATIC_STR       _Static
+#    define ZSTD_STATIC_PTR       _Static
+#    define ZSTD_OWNED            _Owned
+#    define ZSTD_UNCHECKED        _Unchecked
+#    define ZSTD_VIEW             _View
 #  else
 #    define ZSTD_SIZED(n)
 #    define ZSTD_SIZED_OR_NULL(n)
 #    define ZSTD_NULLABLE
 #    define ZSTD_STATIC_STR
+#    define ZSTD_STATIC_PTR
+#    define ZSTD_OWNED
+#    define ZSTD_UNCHECKED
+#    define ZSTD_VIEW
 #  endif
 #endif
 

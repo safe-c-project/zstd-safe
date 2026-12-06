@@ -20,6 +20,7 @@
  *  Dependencies
  *********************************************************/
 #include "../common/mem.h"             /* BYTE, U16, U32 */
+#include "../common/allocations.h"     /* ZSTD_customMemStore */
 #include "../common/zstd_internal.h"   /* constants : MaxLL, MaxML, MaxOff, LLFSELog, etc. */
 
 
@@ -100,9 +101,14 @@ typedef enum {
     ZSTD_use_once = 1            /* Use the dictionary once and set to ZSTD_dont_use */
 } ZSTD_dictUses_e;
 
+/* One cell of the hash set. The set owns its table; the DDicts are the application's,
+ * which keeps them alive while referenced (zstd.h), so the pointer is _Unchecked. It is
+ * in a struct because Safe C does not take that mark on a pointer to a pointer. */
+typedef struct { const ZSTD_DDict* _Unchecked ZSTD_NULLABLE ddict; } ZSTD_DDictSlot;
+
 /* Hashset for storing references to multiple ZSTD_DDict within ZSTD_DCtx */
 typedef struct {
-    const ZSTD_DDict** __counted_by(ddictPtrTableSize) ddictPtrTable;
+    ZSTD_DDictSlot* _Owned ZSTD_NULLABLE __counted_by_or_null(ddictPtrTableSize) ddictPtrTable;
     size_t ddictPtrTableSize;
     size_t ddictPtrCount;
 } ZSTD_DDictHashSet;
@@ -137,17 +143,21 @@ typedef enum {
 struct ZSTD_DCtx_s
 {
     /* Safe C: the pointers below carry their bounds (__bidi_indexable); the DCtx is
-     * opaque, and only decoder code, all compiled alike, reads its layout. */
-    const ZSTD_seqSymbol* __bidi_indexable LLTptr;
-    const ZSTD_seqSymbol* __bidi_indexable MLTptr;
-    const ZSTD_seqSymbol* __bidi_indexable OFTptr;
-    const HUF_DTable* __counted_by(HUF_DTABLE_CAPACITY) HUFptr;
+     * opaque, and only decoder code, all compiled alike, reads its layout.
+     * Those marked _Unchecked point at memory the DCtx does not own: the caller's
+     * output and dictionary, a DDict, the default tables, or the DCtx's own tables
+     * and buffers. They are stored and compared freely, and read through the
+     * ZSTD_DCtx_xxx() accessors below. */
+    const ZSTD_seqSymbol* _Unchecked __bidi_indexable LLTptr;
+    const ZSTD_seqSymbol* _Unchecked __bidi_indexable MLTptr;
+    const ZSTD_seqSymbol* _Unchecked __bidi_indexable OFTptr;
+    const HUF_DTable* _Unchecked __counted_by(HUF_DTABLE_CAPACITY) HUFptr;
     ZSTD_entropyDTables_t entropy;
     U32 workspace[HUF_DECOMPRESS_WORKSPACE_SIZE_U32];   /* space needed when building huffman tables */
-    const BYTE* __bidi_indexable previousDstEnd;   /* detect continuity */
-    const BYTE* __bidi_indexable prefixStart;      /* start of current segment */
-    const BYTE* __bidi_indexable virtualStart;     /* virtual start of previous segment if it was just before current one; never dereferenced */
-    const BYTE* __bidi_indexable dictEnd;          /* end of previous segment */
+    const BYTE* _Unchecked __bidi_indexable previousDstEnd;   /* detect continuity */
+    const BYTE* _Unchecked __bidi_indexable prefixStart;      /* start of current segment */
+    const BYTE* _Unchecked __bidi_indexable virtualStart;     /* virtual start of previous segment if it was just before current one; never dereferenced */
+    const BYTE* _Unchecked __bidi_indexable dictEnd;          /* end of previous segment */
     size_t expected;
     ZSTD_FrameHeader fParams;
     U64 processedCSize;
@@ -161,8 +171,8 @@ struct ZSTD_DCtx_s
     ZSTD_format_e format;
     ZSTD_forceIgnoreChecksum_e forceIgnoreChecksum;   /* User specified: if == 1, will ignore checksums in compressed frame. Default == 0 */
     U32 validateChecksum;         /* if == 1, will validate checksum. Is == 1 if (fParams.checksumFlag == 1) and (forceIgnoreChecksum == 0). */
-    const BYTE* __bidi_indexable litPtr;
-    ZSTD_customMem customMem;
+    const BYTE* _Unchecked __bidi_indexable litPtr;
+    ZSTD_customMemStore customMem;
     size_t litSize;
     size_t rleSize;
     size_t staticSize;
@@ -175,23 +185,22 @@ struct ZSTD_DCtx_s
 #endif
 
     /* dictionary */
-    ZSTD_DDict* ZSTD_NULLABLE ddictLocal;
-    const ZSTD_DDict* ZSTD_NULLABLE ddict;     /* single-DDict state; NULL while ddictSet exists */
+    ZSTD_DDict* _Owned ZSTD_NULLABLE ddictLocal;
+    const ZSTD_DDict* _Unchecked ZSTD_NULLABLE ddict;     /* single-DDict state; NULL while ddictSet exists */
     U32 dictID;
     int ddictIsCold;             /* if == 1 : dictionary is "new" for working context, and presumed "cold" (not in cpu cache) */
     ZSTD_dictUses_e dictUses;
-    ZSTD_DDictHashSet* ZSTD_NULLABLE ddictSet;                    /* Hash set for multiple ddicts */
+    ZSTD_DDictHashSet* _Owned ZSTD_NULLABLE ddictSet;                    /* Hash set for multiple ddicts */
     ZSTD_refMultipleDDicts_e refMultipleDDicts;     /* User specified: if == 1, will allow references to multiple DDicts. Default == 0 (disabled) */
     int disableHufAsm;
     int maxBlockSizeParam;
 
     /* streaming */
     ZSTD_dStreamStage streamStage;
-    char* ZSTD_NULLABLE __bidi_indexable inBuff;
+    char* _Owned ZSTD_NULLABLE __bidi_indexable inBuff;   /* one allocation: input buffer, then the output buffer (see ZSTD_DCtx_outBuff()) */
     size_t inBuffSize;
     size_t inPos;
     size_t maxWindowSize;
-    char* ZSTD_NULLABLE __bidi_indexable outBuff;
     size_t outBuffSize;
     size_t outStart;
     size_t outEnd;
@@ -204,11 +213,14 @@ struct ZSTD_DCtx_s
     U32 hostageByte;
     int noForwardProgress;
     ZSTD_bufferMode_e outBufferMode;
-    ZSTD_outBuffer expectedOutBuffer;
+    /* what ZSTD_outBuffer held at the end of the last call, kept only to compare */
+    size_t expectedOutDst;   /* the address, to compare: never followed */
+    size_t expectedOutSize;
+    size_t expectedOutPos;
 
     /* workspace */
-    BYTE* __bidi_indexable litBuffer;
-    const BYTE* __bidi_indexable litBufferEnd;
+    BYTE* _Unchecked __bidi_indexable litBuffer;
+    const BYTE* _Unchecked __bidi_indexable litBufferEnd;
     ZSTD_litLocation_e litBufferLocation;
     BYTE litExtraBuffer[ZSTD_LITBUFFEREXTRASIZE + WILDCOPY_OVERLENGTH]; /* literal buffer can be split between storage within dst and within this scratch buffer */
     BYTE headerBuffer[ZSTD_FRAMEHEADERSIZE_MAX];
@@ -226,6 +238,26 @@ struct ZSTD_DCtx_s
     size_t traceDictSize;       /* size of the dictionary installed for this frame */
 #endif
 };  /* typedef'd to ZSTD_DCtx within "zstd.h" */
+
+/* Accessors for the DCtx's _Unchecked pointers. Under Safe C the read is in an
+ * `__unsafe` block: nothing checks that what they point at is still there. It is,
+ * because zstd.h asks the caller to keep the previous output, the dictionary and any
+ * referenced DDict in place while decoding continues, and the rest points into the
+ * DCtx itself or at static tables. The result is a borrow that ends with the DCtx's. */
+#define ZSTD_DCTX_ACCESSOR(type, bounds, field, qual) \
+    MEM_STATIC type bounds ZSTD_DCtx_##field(qual ZSTD_DCtx* dctx) { __unsafe { return dctx->field; } }
+ZSTD_DCTX_ACCESSOR(const ZSTD_seqSymbol*, __bidi_indexable, LLTptr, const)
+ZSTD_DCTX_ACCESSOR(const ZSTD_seqSymbol*, __bidi_indexable, MLTptr, const)
+ZSTD_DCTX_ACCESSOR(const ZSTD_seqSymbol*, __bidi_indexable, OFTptr, const)
+ZSTD_DCTX_ACCESSOR(const HUF_DTable*, __counted_by(HUF_DTABLE_CAPACITY), HUFptr, const)
+ZSTD_DCTX_ACCESSOR(const BYTE*, __bidi_indexable, previousDstEnd, const)
+ZSTD_DCTX_ACCESSOR(const BYTE*, __bidi_indexable, prefixStart, const)
+ZSTD_DCTX_ACCESSOR(const BYTE*, __bidi_indexable, virtualStart, const)
+ZSTD_DCTX_ACCESSOR(const BYTE*, __bidi_indexable, dictEnd, const)
+ZSTD_DCTX_ACCESSOR(const BYTE*, __bidi_indexable, litPtr, const)
+ZSTD_DCTX_ACCESSOR(const BYTE*, __bidi_indexable, litBufferEnd, const)
+ZSTD_DCTX_ACCESSOR(BYTE*, __bidi_indexable, litBuffer, )
+ZSTD_DCTX_ACCESSOR(const ZSTD_DDict*, ZSTD_NULLABLE, ddict, const)
 
 /**
  * @returns the cached per-context BMI2 dispatch hint, or 0 when the build does

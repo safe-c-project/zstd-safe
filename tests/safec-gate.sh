@@ -6,6 +6,7 @@
 #   3. tests/golden-decompression decodes, golden-decompression-errors is refused
 #      with an error (not a trap)
 #   4. a corpus round-trips through the Safe C decoder at several levels
+#   5. tests/safec-esbmc.sh: the ESBMC proofs of the Safe C kernels
 # Usage: tests/safec-gate.sh        T=seconds per tester (default 20)
 # Only the decoder is compiled by the Safe C compiler; the compressor, dictBuilder,
 # programs and testers are compiled by the system compiler. No legacy formats (the
@@ -86,4 +87,7 @@ for f in "$out/lib.tar" "$out/zstd" tests/golden-compression/* tests/golden-dict
 done
 echo "round trip: $n ok"
 rm -rf "$out"
+
+# the run-time-check-free kernels, proved by ESBMC (and each proof shown to catch a planted bug)
+tests/safec-esbmc.sh || fail "ESBMC proofs"
 echo "safec-gate: PASS"

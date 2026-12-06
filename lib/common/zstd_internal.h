@@ -181,7 +181,7 @@ static void ZSTD_copy8(void* __sized_by(8) dst, const void* __sized_by(8) src) {
    literal buffer is, there can be partial overlaps in this call on the final
    copy if the literal is being shifted by less than 16 bytes. */
 static void ZSTD_copy16(void* __sized_by(16) dst, const void* __sized_by(16) src) {
-#if defined(__SAFE_C__)
+#if defined(__SAFE_C__) || defined(ZSTD_ESBMC)   /* the ESBMC proofs check the Safe C build's code */
     ZSTD_memmove(dst, src, 16);  /* clang lowers it to one 16-byte load and store */
 #elif defined(ZSTD_ARCH_ARM_NEON)
     vst1q_u8((uint8_t*)dst, vld1q_u8((const uint8_t*)src));

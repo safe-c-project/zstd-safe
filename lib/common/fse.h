@@ -182,14 +182,21 @@ If there is an error, the function will return an ErrorCode (which can be tested
               maxSymbolValuePtr[0] and tableLogPtr[0] will also be updated with their respective values */
 FSE_PUBLIC_API size_t FSE_readNCount (short* normalizedCounter,
                            unsigned* maxSymbolValuePtr, unsigned* tableLogPtr,
-                           const void* rBuffer, size_t rBuffSize);
+                           const void* __sized_by(rBuffSize) rBuffer, size_t rBuffSize);
 
 /*! FSE_readNCount_bmi2():
  * Same as FSE_readNCount() but pass bmi2=1 when your CPU supports BMI2 and 0 otherwise.
  */
 FSE_PUBLIC_API size_t FSE_readNCount_bmi2(short* normalizedCounter,
                            unsigned* maxSymbolValuePtr, unsigned* tableLogPtr,
-                           const void* rBuffer, size_t rBuffSize, int bmi2);
+                           const void* __sized_by(rBuffSize) rBuffer, size_t rBuffSize, int bmi2);
+
+/*! FSE_readNCount_bounded():
+ * Same as FSE_readNCount_bmi2(), with the size of normalizedCounter given: it fails
+ * (maxSymbolValue_tooLarge) unless *maxSymbolValuePtr < nbCounters. */
+size_t FSE_readNCount_bounded(short* __counted_by(nbCounters) normalizedCounter, unsigned nbCounters,
+                           unsigned* maxSymbolValuePtr, unsigned* tableLogPtr,
+                           const void* __sized_by(rBuffSize) rBuffer, size_t rBuffSize, int bmi2);
 
 typedef unsigned FSE_DTable;   /* don't allocate that. It's just a way to be more restrictive than void* */
 
@@ -266,12 +273,12 @@ size_t FSE_buildCTable_wksp(FSE_CTable* ct, const short* normalizedCounter, unsi
 
 #define FSE_BUILD_DTABLE_WKSP_SIZE(maxTableLog, maxSymbolValue) (sizeof(short) * (maxSymbolValue + 1) + (1ULL << maxTableLog) + 8)
 #define FSE_BUILD_DTABLE_WKSP_SIZE_U32(maxTableLog, maxSymbolValue) ((FSE_BUILD_DTABLE_WKSP_SIZE(maxTableLog, maxSymbolValue) + sizeof(unsigned) - 1) / sizeof(unsigned))
-FSE_PUBLIC_API size_t FSE_buildDTable_wksp(FSE_DTable* dt, const short* normalizedCounter, unsigned maxSymbolValue, unsigned tableLog, void* workSpace, size_t wkspSize);
+FSE_PUBLIC_API size_t FSE_buildDTable_wksp(FSE_DTable* __counted_by(FSE_DTABLE_SIZE_U32(tableLog)) dt, const short* __counted_by(maxSymbolValue + 1) normalizedCounter, unsigned maxSymbolValue, unsigned tableLog, void* __sized_by(wkspSize) workSpace, size_t wkspSize);
 /**< Same as FSE_buildDTable(), using an externally allocated `workspace` produced with `FSE_BUILD_DTABLE_WKSP_SIZE_U32(maxSymbolValue)` */
 
 #define FSE_DECOMPRESS_WKSP_SIZE_U32(maxTableLog, maxSymbolValue) (FSE_DTABLE_SIZE_U32(maxTableLog) + 1 + FSE_BUILD_DTABLE_WKSP_SIZE_U32(maxTableLog, maxSymbolValue) + (FSE_MAX_SYMBOL_VALUE + 1) / 2 + 1)
 #define FSE_DECOMPRESS_WKSP_SIZE(maxTableLog, maxSymbolValue) (FSE_DECOMPRESS_WKSP_SIZE_U32(maxTableLog, maxSymbolValue) * sizeof(unsigned))
-size_t FSE_decompress_wksp_bmi2(void* dst, size_t dstCapacity, const void* cSrc, size_t cSrcSize, unsigned maxLog, void* workSpace, size_t wkspSize, int bmi2);
+size_t FSE_decompress_wksp_bmi2(void* __sized_by(dstCapacity) dst, size_t dstCapacity, const void* __sized_by(cSrcSize) cSrc, size_t cSrcSize, unsigned maxLog, void* __sized_by(wkspSize) workSpace, size_t wkspSize, int bmi2);
 /**< same as FSE_decompress(), using an externally allocated `workSpace` produced with `FSE_DECOMPRESS_WKSP_SIZE_U32(maxLog, maxSymbolValue)`.
  * Set bmi2 to 1 if your CPU supports BMI2 or 0 if it doesn't */
 
@@ -288,18 +295,23 @@ typedef enum {
    This API consists of small unitary functions, which highly benefit from being inlined.
    Hence their body are included in next section.
 */
+/* Safe C: the encoder state borrows its tables, and its functions change it together
+ * with the bitstream. They are compiled out until the compressor is ported (PORT.md);
+ * the decoder does not use them. */
+#if !defined(__SAFE_C__) || defined(ZSTD_SAFEC_COMPRESSOR)
 typedef struct {
     ptrdiff_t   value;
-    const void* stateTable;
-    const void* symbolTT;
+    const U16* __bidi_indexable stateTable;
+    const FSE_CTable* __bidi_indexable symbolTT;   /* FSE_symbolCompressionTransform entries */
     unsigned    stateLog;
 } FSE_CState_t;
 
-static void FSE_initCState(FSE_CState_t* CStatePtr, const FSE_CTable* ct);
+static void FSE_initCState(FSE_CState_t* CStatePtr, const FSE_CTable* __bidi_indexable ct);
 
 static void FSE_encodeSymbol(BIT_CStream_t* bitC, FSE_CState_t* CStatePtr, unsigned symbol);
 
 static void FSE_flushCState(BIT_CStream_t* bitC, const FSE_CState_t* CStatePtr);
+#endif
 
 /**<
 These functions are inner components of FSE_compress_usingCTable().
@@ -316,7 +328,7 @@ FSE_CState_t  state;      // State tracking structure (can have several)
 
 
 The first thing to do is to init bitStream and state.
-    size_t errorCode = BIT_initCStream(&bitStream, dstBuffer, maxDstSize);
+    size_t errorCode = BIT_INIT_CSTREAM(bitStream, dstBuffer, maxDstSize);
     FSE_initCState(&state, ct);
 
 Note that BIT_initCStream() can produce an error code, so its result should be tested, using FSE_isError();
@@ -348,15 +360,48 @@ If there is an error, it returns an errorCode (which can be tested using FSE_isE
 /* *****************************************
 *  FSE symbol decompression API
 *******************************************/
-typedef struct {
+typedef struct
+{
+    unsigned short newState;
+    unsigned char  symbol;
+    unsigned char  nbBits;
+} FSE_decode_t;   /* size == U32 */
+
+/* The state borrows its table, so under Safe C it is a view: a counted pointer (a view
+ * holds no wide pointers) to the cells after the header. */
+typedef struct _View {
     size_t      state;
-    const void* table;   /* precise table may vary, depending on U16 */
+#if defined(__SAFE_C__)
+    const FSE_decode_t* __counted_by(tableSize) table;
+    size_t      tableSize;   /* 1 << the header's tableLog */
+#else
+    const FSE_decode_t* table;
+#endif
 } FSE_DState_t;
 
 
-static void     FSE_initDState(FSE_DState_t* DStatePtr, BIT_DStream_t* bitD, const FSE_DTable* dt);
+/* Safe C: a function may change only one view, and these change the bitstream, so they
+ * take the state number by pointer and the table read-only; the macros keep the call
+ * sites as they were. */
+static size_t   FSE_initDState_bits(BIT_DStream_t* bitD, const FSE_DTable* __bidi_indexable dt);
+static unsigned FSE_DTable_tableLog(const FSE_DTable* __bidi_indexable dt);
+static const FSE_decode_t* __bidi_indexable FSE_DTable_cells(const FSE_DTable* __bidi_indexable dt);
+/* takes the state itself, not its address: a view gets its pointer where it is declared */
+#if defined(__SAFE_C__)
+#  define FSE_INIT_DSTATE(DState, bitD, dt) do { \
+        const FSE_decode_t* const cells_ = FSE_DTable_cells(dt); \
+        size_t const tableSize_ = (size_t)1 << FSE_DTable_tableLog(dt); \
+        (DState).state = FSE_initDState_bits((bitD), (dt)); \
+        (DState).table = cells_; (DState).tableSize = tableSize_; \
+    } while (0)
+#else
+#  define FSE_INIT_DSTATE(DState, bitD, dt) do { \
+        (DState).state = FSE_initDState_bits((bitD), (dt)); (DState).table = FSE_DTable_cells(dt); \
+    } while (0)
+#endif
 
-static unsigned char FSE_decodeSymbol(FSE_DState_t* DStatePtr, BIT_DStream_t* bitD);
+static unsigned char FSE_decodeSymbol_s(size_t* statePtr, const FSE_DState_t* DStatePtr, BIT_DStream_t* bitD);
+#define FSE_decodeSymbol(DStatePtr, bitD) FSE_decodeSymbol_s(&(DStatePtr)->state, (DStatePtr), (bitD))
 
 static unsigned FSE_endOfDState(const FSE_DState_t* DStatePtr);
 
@@ -372,7 +417,7 @@ FSE_DState_t  DState;     // State context. Multiple ones are possible
 FSE_DTable*   DTablePtr;  // Decoding table, provided by FSE_buildDTable()
 
 The first thing to do is to init the bitStream.
-    errorCode = BIT_initDStream(&DStream, srcBuffer, srcSize);
+    errorCode = BIT_INIT_DSTREAM(DStream, srcBuffer, srcSize);
 
 You should then retrieve your initial state(s)
 (in reverse flushing order if you have several ones) :
@@ -413,7 +458,8 @@ Check also the states. There might be some symbols left there, if some high prob
 /* *****************************************
 *  FSE unsafe API
 *******************************************/
-static unsigned char FSE_decodeSymbolFast(FSE_DState_t* DStatePtr, BIT_DStream_t* bitD);
+static unsigned char FSE_decodeSymbolFast_s(size_t* statePtr, const FSE_DState_t* DStatePtr, BIT_DStream_t* bitD);
+#define FSE_decodeSymbolFast(DStatePtr, bitD) FSE_decodeSymbolFast_s(&(DStatePtr)->state, (DStatePtr), (bitD))
 /* faster, but works only if nbBits is always >= 1 (otherwise, result will be corrupted) */
 
 
@@ -425,11 +471,11 @@ typedef struct {
     U32 deltaNbBits;
 } FSE_symbolCompressionTransform; /* total 8 bytes */
 
-MEM_STATIC void FSE_initCState(FSE_CState_t* statePtr, const FSE_CTable* ct)
+#if !defined(__SAFE_C__) || defined(ZSTD_SAFEC_COMPRESSOR)
+MEM_STATIC void FSE_initCState(FSE_CState_t* statePtr, const FSE_CTable* __bidi_indexable ct)
 {
-    const void* ptr = ct;
-    const U16* u16ptr = (const U16*) ptr;
-    const U32 tableLog = MEM_read16(ptr);
+    const U16* u16ptr = (const U16*) ct;
+    const U32 tableLog = MEM_read16(ct);
     statePtr->value = (ptrdiff_t)1<<tableLog;
     statePtr->stateTable = u16ptr+2;
     statePtr->symbolTT = ct + 1 + (tableLog ? (1<<(tableLog-1)) : 1);
@@ -440,7 +486,7 @@ MEM_STATIC void FSE_initCState(FSE_CState_t* statePtr, const FSE_CTable* ct)
 /*! FSE_initCState2() :
 *   Same as FSE_initCState(), but the first symbol to include (which will be the last to be read)
 *   uses the smallest state value possible, saving the cost of this symbol */
-MEM_STATIC void FSE_initCState2(FSE_CState_t* statePtr, const FSE_CTable* ct, U32 symbol)
+MEM_STATIC void FSE_initCState2(FSE_CState_t* statePtr, const FSE_CTable* __bidi_indexable ct, U32 symbol)
 {
     FSE_initCState(statePtr, ct);
     {   const FSE_symbolCompressionTransform symbolTT = ((const FSE_symbolCompressionTransform*)(statePtr->symbolTT))[symbol];
@@ -465,16 +511,19 @@ MEM_STATIC void FSE_flushCState(BIT_CStream_t* bitC, const FSE_CState_t* statePt
     BIT_addBits(bitC, (BitContainerType)statePtr->value, statePtr->stateLog);
     BIT_flushBits(bitC);
 }
+#endif /* encoder state */
 
+
+ZSTD_CAST_FN(FSE_CTable_symbolTT, const FSE_symbolCompressionTransform, const FSE_CTable)
 
 /* FSE_getMaxNbBits() :
  * Approximate maximum cost of a symbol, in bits.
  * Fractional get rounded up (i.e. a symbol with a normalized frequency of 3 gives the same result as a frequency of 2)
  * note 1 : assume symbolValue is valid (<= maxSymbolValue)
  * note 2 : if freq[symbolValue]==0, @return a fake cost of tableLog+1 bits */
-MEM_STATIC U32 FSE_getMaxNbBits(const void* symbolTTPtr, U32 symbolValue)
+MEM_STATIC U32 FSE_getMaxNbBits(const FSE_CTable* __bidi_indexable symbolTTPtr, U32 symbolValue)
 {
-    const FSE_symbolCompressionTransform* symbolTT = (const FSE_symbolCompressionTransform*) symbolTTPtr;
+    const FSE_symbolCompressionTransform* symbolTT = FSE_CTable_symbolTT(symbolTTPtr);
     return (symbolTT[symbolValue].deltaNbBits + ((1<<16)-1)) >> 16;
 }
 
@@ -482,9 +531,9 @@ MEM_STATIC U32 FSE_getMaxNbBits(const void* symbolTTPtr, U32 symbolValue)
  * Approximate symbol cost, as fractional value, using fixed-point format (accuracyLog fractional bits)
  * note 1 : assume symbolValue is valid (<= maxSymbolValue)
  * note 2 : if freq[symbolValue]==0, @return a fake cost of tableLog+1 bits */
-MEM_STATIC U32 FSE_bitCost(const void* symbolTTPtr, U32 tableLog, U32 symbolValue, U32 accuracyLog)
+MEM_STATIC U32 FSE_bitCost(const FSE_CTable* __bidi_indexable symbolTTPtr, U32 tableLog, U32 symbolValue, U32 accuracyLog)
 {
-    const FSE_symbolCompressionTransform* symbolTT = (const FSE_symbolCompressionTransform*) symbolTTPtr;
+    const FSE_symbolCompressionTransform* symbolTT = FSE_CTable_symbolTT(symbolTTPtr);
     U32 const minNbBits = symbolTT[symbolValue].deltaNbBits >> 16;
     U32 const threshold = (minNbBits+1) << 16;
     assert(tableLog < 16);
@@ -507,57 +556,53 @@ typedef struct {
     U16 fastMode;
 } FSE_DTableHeader;   /* sizeof U32 */
 
-typedef struct
-{
-    unsigned short newState;
-    unsigned char  symbol;
-    unsigned char  nbBits;
-} FSE_decode_t;   /* size == U32 */
+ZSTD_CAST_FN(FSE_DTable_header, const FSE_DTableHeader, const FSE_DTable)
+ZSTD_CAST_FN(FSE_DTable_asCells, const FSE_decode_t, const FSE_DTable)
 
-MEM_STATIC void FSE_initDState(FSE_DState_t* DStatePtr, BIT_DStream_t* bitD, const FSE_DTable* dt)
+MEM_STATIC unsigned FSE_DTable_tableLog(const FSE_DTable* __bidi_indexable dt)
 {
-    const void* ptr = dt;
-    const FSE_DTableHeader* const DTableH = (const FSE_DTableHeader*)ptr;
-    DStatePtr->state = BIT_readBits(bitD, DTableH->tableLog);
+    return FSE_DTable_header(dt)->tableLog;
+}
+
+MEM_STATIC const FSE_decode_t* __bidi_indexable FSE_DTable_cells(const FSE_DTable* __bidi_indexable dt)
+{
+    return FSE_DTable_asCells(dt + 1);
+}
+
+MEM_STATIC size_t FSE_initDState_bits(BIT_DStream_t* bitD, const FSE_DTable* __bidi_indexable dt)
+{
+    size_t const state = BIT_readBits(bitD, FSE_DTable_tableLog(dt));
     BIT_reloadDStream(bitD);
-    DStatePtr->table = dt + 1;
+    return state;
 }
 
 MEM_STATIC BYTE FSE_peekSymbol(const FSE_DState_t* DStatePtr)
 {
-    FSE_decode_t const DInfo = ((const FSE_decode_t*)(DStatePtr->table))[DStatePtr->state];
+    FSE_decode_t const DInfo = DStatePtr->table[DStatePtr->state];
     return DInfo.symbol;
 }
 
-MEM_STATIC void FSE_updateState(FSE_DState_t* DStatePtr, BIT_DStream_t* bitD)
+MEM_STATIC BYTE FSE_decodeSymbol_s(size_t* statePtr, const FSE_DState_t* DStatePtr, BIT_DStream_t* bitD)
 {
-    FSE_decode_t const DInfo = ((const FSE_decode_t*)(DStatePtr->table))[DStatePtr->state];
-    U32 const nbBits = DInfo.nbBits;
-    size_t const lowBits = BIT_readBits(bitD, nbBits);
-    DStatePtr->state = DInfo.newState + lowBits;
-}
-
-MEM_STATIC BYTE FSE_decodeSymbol(FSE_DState_t* DStatePtr, BIT_DStream_t* bitD)
-{
-    FSE_decode_t const DInfo = ((const FSE_decode_t*)(DStatePtr->table))[DStatePtr->state];
+    FSE_decode_t const DInfo = DStatePtr->table[*statePtr];
     U32 const nbBits = DInfo.nbBits;
     BYTE const symbol = DInfo.symbol;
     size_t const lowBits = BIT_readBits(bitD, nbBits);
 
-    DStatePtr->state = DInfo.newState + lowBits;
+    *statePtr = DInfo.newState + lowBits;
     return symbol;
 }
 
 /*! FSE_decodeSymbolFast() :
     unsafe, only works if no symbol has a probability > 50% */
-MEM_STATIC BYTE FSE_decodeSymbolFast(FSE_DState_t* DStatePtr, BIT_DStream_t* bitD)
+MEM_STATIC BYTE FSE_decodeSymbolFast_s(size_t* statePtr, const FSE_DState_t* DStatePtr, BIT_DStream_t* bitD)
 {
-    FSE_decode_t const DInfo = ((const FSE_decode_t*)(DStatePtr->table))[DStatePtr->state];
+    FSE_decode_t const DInfo = DStatePtr->table[*statePtr];
     U32 const nbBits = DInfo.nbBits;
     BYTE const symbol = DInfo.symbol;
     size_t const lowBits = BIT_readBitsFast(bitD, nbBits);
 
-    DStatePtr->state = DInfo.newState + lowBits;
+    *statePtr = DInfo.newState + lowBits;
     return symbol;
 }
 

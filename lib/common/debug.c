@@ -26,5 +26,8 @@
  * translation unit is empty. So remove this from Linux kernel builds, but
  * otherwise just leave it in.
  */
+#if defined(__SAFE_C__)
+__unsafe  /* a debug knob: set, if at all, before any thread starts */
+#endif
 int g_debuglevel = DEBUGLEVEL;
 #endif

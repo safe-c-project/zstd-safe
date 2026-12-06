@@ -303,7 +303,7 @@ ZSTD_encodeSequences_body(
 
     assert(MEM_32bits() || !longOffsets);
     RETURN_ERROR_IF(
-        ERR_isError(BIT_initCStream(&blockStream, dst, dstCapacity)),
+        ERR_isError(BIT_INIT_CSTREAM(blockStream, dst, dstCapacity)),
         dstSize_tooSmall, "not enough space remaining");
     DEBUGLOG(6, "available space for bitstream : %i  (dstCapacity=%u)",
                 (int)(blockStream.endPtr - blockStream.startPtr),

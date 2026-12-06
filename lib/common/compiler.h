@@ -14,6 +14,43 @@
 #include <stddef.h>
 
 #include "portability_macros.h"
+#include "safec.h"  /* Safe C annotations; nothing for other compilers */
+
+/* Safe C: ZSTD_SAFEC_KERNEL marks a small audited kernel, compiled without run-time
+ * checks; a comment at each one names the check before the call that keeps every
+ * access in bounds (PORT.md lists them). ZSTD_SAFEC_TRUSTED marks a function whose
+ * body Safe C does not check, ownership included (a conversion it cannot see, such
+ * as raw allocator bytes becoming a struct); where only a few lines need it they
+ * sit in an `__unsafe { }` block instead. Nothing elsewhere. */
+#if defined(__SAFE_C__)
+#  define ZSTD_SAFEC_KERNEL __unsafe _No_bounds_checks
+#  define ZSTD_SAFEC_TRUSTED __unsafe
+#else
+#  define ZSTD_SAFEC_KERNEL
+#  define ZSTD_SAFEC_TRUSTED
+#endif
+
+/* ZSTD_TAKE(field) : the owner in a field, moved out to be freed or handed on. Safe C
+ * leaves the field NULL (_Take); other compilers read it, so the code still sets the
+ * field to NULL itself where it did. ZSTD_LET_GO(p) : an owner dropped on purpose
+ * (memory the caller, not the heap, provides). */
+#if defined(__SAFE_C__)
+#  define ZSTD_TAKE(field) _Take(field)
+#  define ZSTD_LET_GO(p) ((void)_Take(p))
+#else
+#  define ZSTD_TAKE(field) (field)
+#  define ZSTD_LET_GO(p) ((void)sizeof(p))
+#endif
+
+/* ZSTD_SAFEC_INDEX_CHECK(i, n) : Safe C traps unless i < n. Written out before array
+ * accesses in hot loops: the optimizer drops the pointer-form checks of an access that
+ * an integer index check dominates, and does not fold them otherwise. Nothing for other
+ * compilers. */
+#if defined(__SAFE_C__)
+#  define ZSTD_SAFEC_INDEX_CHECK(i, n) do { if (UNLIKELY((i) >= (n))) __builtin_trap(); } while (0)
+#else
+#  define ZSTD_SAFEC_INDEX_CHECK(i, n) do { } while (0)
+#endif
 
 /*-*******************************************************
 *  Compiler specifics
@@ -163,6 +200,7 @@
 
 #define CACHELINE_SIZE 64
 
+#if !defined(__SAFE_C__)
 #define PREFETCH_AREA(p, s)                              \
     do {                                                 \
         const char* const _ptr = (const char*)(p);       \
@@ -172,6 +210,24 @@
             PREFETCH_L2(_ptr + _pos);                    \
         }                                                \
     } while (0)
+#else
+/* Safe C has no ownership rule for a prefetch, nor for the cast in PREFETCH_AREA, so
+ * they go through these. A prefetch is a hint: it reads nothing the program can see
+ * and does not fault, whatever the address. */
+ZSTD_SAFEC_TRUSTED static inline __attribute__((always_inline, unused)) void ZSTD_prefetchL1(const void* __bidi_indexable p) { PREFETCH_L1(p); }
+ZSTD_SAFEC_TRUSTED static inline __attribute__((always_inline, unused)) void ZSTD_prefetchL2(const void* __bidi_indexable p) { PREFETCH_L2(p); }
+ZSTD_SAFEC_TRUSTED static inline __attribute__((always_inline, unused)) void ZSTD_prefetchArea(const void* __bidi_indexable p, size_t size)
+{
+    const char* __bidi_indexable const ptr = (const char* __bidi_indexable)p;
+    size_t pos;
+    for (pos=0; pos<size; pos+=CACHELINE_SIZE) PREFETCH_L2(ptr + pos);
+}
+#  undef PREFETCH_L1
+#  undef PREFETCH_L2
+#  define PREFETCH_L1(ptr) ZSTD_prefetchL1(ptr)
+#  define PREFETCH_L2(ptr) ZSTD_prefetchL2(ptr)
+#  define PREFETCH_AREA(p, s) ZSTD_prefetchArea(p, s)
+#endif
 
 /* vectorization
  * older GCC (pre gcc-4.3 picked as the cutoff) uses a different syntax,
@@ -350,7 +406,10 @@ MEM_STATIC int ZSTD_isPower2(size_t u) {
  * We add this attribute to functions that rely on pointer overflow.
  */
 #ifndef ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
-#  if __has_attribute(no_sanitize)
+#  if defined(__SAFE_C__)
+     /* Safe C code makes no out-of-bounds pointers: the wrapped helpers below are not compiled */
+#    define ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
+#  elif __has_attribute(no_sanitize)
 #    if !defined(__clang__) && defined(__GNUC__) && __GNUC__ < 8
        /* gcc < 8 only has signed-integer-overlow which triggers on pointer overflow */
 #      define ZSTD_ALLOW_POINTER_OVERFLOW_ATTR __attribute__((no_sanitize("signed-integer-overflow")))
@@ -363,6 +422,7 @@ MEM_STATIC int ZSTD_isPower2(size_t u) {
 #  endif
 #endif
 
+#if !defined(__SAFE_C__) /* they make pointers outside any object; Safe C code uses offsets */
 /**
  * Helper function to perform a wrapped pointer difference without triggering
  * UBSAN.
@@ -412,6 +472,16 @@ void* ZSTD_maybeNullPtrAdd(void* ptr, ptrdiff_t add)
 {
     return add > 0 ? (char*)ptr + add : ptr;
 }
+#endif /* !__SAFE_C__ */
+
+/* ZSTD_BYTES_END(p, n) : p + n for a byte pointer that may be NULL when n is 0 (where
+ * NULL + 0 is undefined). Safe C byte views are never null (MEM_bytes), so there it is
+ * plain addition, and the result keeps p's bounds. */
+#if defined(__SAFE_C__)
+#  define ZSTD_BYTES_END(p, n) ((p) + (n))
+#else
+#  define ZSTD_BYTES_END(p, n) ((BYTE*)ZSTD_maybeNullPtrAdd((p), (ptrdiff_t)(n)))
+#endif
 
 /* Issue #3240 reports an ASAN failure on an llvm-mingw build. Out of an
  * abundance of caution, disable our custom poisoning on mingw. */

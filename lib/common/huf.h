@@ -63,6 +63,8 @@ typedef size_t HUF_CElt;   /* consider it an incomplete type */
 /* static allocation of HUF's DTable */
 typedef U32 HUF_DTable;
 #define HUF_DTABLE_SIZE(maxTableLog)   (1 + (1<<(maxTableLog)))
+/* Safe C: every DTable zstd decodes with holds this many cells (HUF_TABLELOG_MAX) */
+#define HUF_DTABLE_CAPACITY HUF_DTABLE_SIZE(HUF_TABLELOG_MAX)
 #define HUF_CREATE_STATIC_DTABLEX1(DTable, maxTableLog) \
         HUF_DTable DTable[HUF_DTABLE_SIZE((maxTableLog)-1)] = { ((U32)((maxTableLog)-1) * 0x01000001) }
 #define HUF_CREATE_STATIC_DTABLEX2(DTable, maxTableLog) \
@@ -129,10 +131,10 @@ typedef enum {
  */
 unsigned HUF_minTableLog(unsigned symbolCardinality);
 unsigned HUF_cardinality(const unsigned* count, unsigned maxSymbolValue);
-unsigned HUF_optimalTableLog(unsigned maxTableLog, size_t srcSize, unsigned maxSymbolValue, void* workSpace,
+unsigned HUF_optimalTableLog(unsigned maxTableLog, size_t srcSize, unsigned maxSymbolValue, void* __sized_by(wkspSize) workSpace,
  size_t wkspSize, HUF_CElt* table, const unsigned* count, int flags); /* table is used as scratch space for building and testing tables, not a return value */
-size_t HUF_writeCTable_wksp(void* dst, size_t maxDstSize, const HUF_CElt* CTable, unsigned maxSymbolValue, unsigned huffLog, void* workspace, size_t workspaceSize);
-size_t HUF_compress4X_usingCTable(void* dst, size_t dstSize, const void* src, size_t srcSize, const HUF_CElt* CTable, int flags);
+size_t HUF_writeCTable_wksp(void* __sized_by(maxDstSize) dst, size_t maxDstSize, const HUF_CElt* CTable, unsigned maxSymbolValue, unsigned huffLog, void* workspace, size_t workspaceSize);
+size_t HUF_compress4X_usingCTable(void* __sized_by(dstSize) dst, size_t dstSize, const void* __sized_by(srcSize) src, size_t srcSize, const HUF_CElt* CTable, int flags);
 size_t HUF_estimateCompressedSize(const HUF_CElt* CTable, const unsigned* count, unsigned maxSymbolValue);
 int HUF_validateCTable(const HUF_CElt* CTable, const unsigned* count, unsigned maxSymbolValue);
 
@@ -148,10 +150,10 @@ typedef enum {
  *  If it doesn't, it sets *repeat = HUF_repeat_none, and it sets hufTable to the table used.
  *  If preferRepeat then the old table will always be used if valid.
  *  If suspectUncompressible then some sampling checks will be run to potentially skip huffman coding */
-size_t HUF_compress4X_repeat(void* dst, size_t dstSize,
-                       const void* src, size_t srcSize,
+size_t HUF_compress4X_repeat(void* __sized_by(dstSize) dst, size_t dstSize,
+                       const void* __sized_by(srcSize) src, size_t srcSize,
                        unsigned maxSymbolValue, unsigned tableLog,
-                       void* workSpace, size_t wkspSize,    /**< `workSpace` must be aligned on 4-bytes boundaries, `wkspSize` must be >= HUF_WORKSPACE_SIZE */
+                       void* __sized_by(wkspSize) workSpace, size_t wkspSize,    /**< `workSpace` must be aligned on 4-bytes boundaries, `wkspSize` must be >= HUF_WORKSPACE_SIZE */
                        HUF_CElt* hufTable, HUF_repeat* repeat, int flags);
 
 /** HUF_buildCTable_wksp() :
@@ -162,16 +164,16 @@ size_t HUF_compress4X_repeat(void* dst, size_t dstSize,
 #define HUF_CTABLE_WORKSPACE_SIZE (HUF_CTABLE_WORKSPACE_SIZE_U32 * sizeof(unsigned))
 size_t HUF_buildCTable_wksp (HUF_CElt* tree,
                        const unsigned* count, U32 maxSymbolValue, U32 maxNbBits,
-                             void* workSpace, size_t wkspSize);
+                             void* __sized_by(wkspSize) workSpace, size_t wkspSize);
 
 /*! HUF_readStats() :
  *  Read compact Huffman tree, saved by HUF_writeCTable().
  * `huffWeight` is destination buffer.
  * @return : size read from `src` , or an error Code .
  *  Note : Needed by HUF_readCTable() and HUF_readDTableXn() . */
-size_t HUF_readStats(BYTE* huffWeight, size_t hwSize,
-                     U32* rankStats, U32* nbSymbolsPtr, U32* tableLogPtr,
-                     const void* src, size_t srcSize);
+size_t HUF_readStats(BYTE* __counted_by(hwSize) huffWeight, size_t hwSize,
+                     U32* __counted_by(HUF_TABLELOG_MAX + 1) rankStats, U32* nbSymbolsPtr, U32* tableLogPtr,
+                     const void* __sized_by(srcSize) src, size_t srcSize);
 
 /*! HUF_readStats_wksp() :
  * Same as HUF_readStats() but takes an external workspace which must be
@@ -180,15 +182,15 @@ size_t HUF_readStats(BYTE* huffWeight, size_t hwSize,
  */
 #define HUF_READ_STATS_WORKSPACE_SIZE_U32 FSE_DECOMPRESS_WKSP_SIZE_U32(6, HUF_TABLELOG_MAX-1)
 #define HUF_READ_STATS_WORKSPACE_SIZE (HUF_READ_STATS_WORKSPACE_SIZE_U32 * sizeof(unsigned))
-size_t HUF_readStats_wksp(BYTE* huffWeight, size_t hwSize,
-                          U32* rankStats, U32* nbSymbolsPtr, U32* tableLogPtr,
-                          const void* src, size_t srcSize,
-                          void* workspace, size_t wkspSize,
+size_t HUF_readStats_wksp(BYTE* __counted_by(hwSize) huffWeight, size_t hwSize,
+                          U32* __counted_by(HUF_TABLELOG_MAX + 1) rankStats, U32* nbSymbolsPtr, U32* tableLogPtr,
+                          const void* __sized_by(srcSize) src, size_t srcSize,
+                          void* __sized_by(wkspSize) workspace, size_t wkspSize,
                           int flags);
 
 /** HUF_readCTable() :
  *  Loading a CTable saved with HUF_writeCTable() */
-size_t HUF_readCTable (HUF_CElt* CTable, unsigned* maxSymbolValuePtr, const void* src, size_t srcSize, unsigned *hasZeroWeights);
+size_t HUF_readCTable (HUF_CElt* CTable, unsigned* maxSymbolValuePtr, const void* __sized_by(srcSize) src, size_t srcSize, unsigned *hasZeroWeights);
 
 /** HUF_getNbBitsFromCTable() :
  *  Read nbBits from CTable symbolTable, for symbol `symbolValue` presumed <= HUF_SYMBOLVALUE_MAX
@@ -240,38 +242,38 @@ U32 HUF_selectDecoder (size_t dstSize, size_t cSrcSize);
 /* single stream variants */
 /* ====================== */
 
-size_t HUF_compress1X_usingCTable(void* dst, size_t dstSize, const void* src, size_t srcSize, const HUF_CElt* CTable, int flags);
+size_t HUF_compress1X_usingCTable(void* __sized_by(dstSize) dst, size_t dstSize, const void* __sized_by(srcSize) src, size_t srcSize, const HUF_CElt* CTable, int flags);
 /** HUF_compress1X_repeat() :
  *  Same as HUF_compress1X_wksp(), but considers using hufTable if *repeat != HUF_repeat_none.
  *  If it uses hufTable it does not modify hufTable or repeat.
  *  If it doesn't, it sets *repeat = HUF_repeat_none, and it sets hufTable to the table used.
  *  If preferRepeat then the old table will always be used if valid.
  *  If suspectUncompressible then some sampling checks will be run to potentially skip huffman coding */
-size_t HUF_compress1X_repeat(void* dst, size_t dstSize,
-                       const void* src, size_t srcSize,
+size_t HUF_compress1X_repeat(void* __sized_by(dstSize) dst, size_t dstSize,
+                       const void* __sized_by(srcSize) src, size_t srcSize,
                        unsigned maxSymbolValue, unsigned tableLog,
-                       void* workSpace, size_t wkspSize,   /**< `workSpace` must be aligned on 4-bytes boundaries, `wkspSize` must be >= HUF_WORKSPACE_SIZE */
+                       void* __sized_by(wkspSize) workSpace, size_t wkspSize,   /**< `workSpace` must be aligned on 4-bytes boundaries, `wkspSize` must be >= HUF_WORKSPACE_SIZE */
                        HUF_CElt* hufTable, HUF_repeat* repeat, int flags);
 
-size_t HUF_decompress1X_DCtx_wksp(HUF_DTable* dctx, void* dst, size_t dstSize, const void* cSrc, size_t cSrcSize, void* workSpace, size_t wkspSize, int flags);
+size_t HUF_decompress1X_DCtx_wksp(HUF_DTable* __counted_by(HUF_DTABLE_CAPACITY) dctx, void* __sized_by(dstSize) dst, size_t dstSize, const void* __sized_by(cSrcSize) cSrc, size_t cSrcSize, void* __sized_by(wkspSize) workSpace, size_t wkspSize, int flags);
 #ifndef HUF_FORCE_DECOMPRESS_X1
-size_t HUF_decompress1X2_DCtx_wksp(HUF_DTable* dctx, void* dst, size_t dstSize, const void* cSrc, size_t cSrcSize, void* workSpace, size_t wkspSize, int flags);   /**< double-symbols decoder */
+size_t HUF_decompress1X2_DCtx_wksp(HUF_DTable* __counted_by(HUF_DTABLE_CAPACITY) dctx, void* __sized_by(dstSize) dst, size_t dstSize, const void* __sized_by(cSrcSize) cSrc, size_t cSrcSize, void* __sized_by(wkspSize) workSpace, size_t wkspSize, int flags);   /**< double-symbols decoder */
 #endif
 
 /* BMI2 variants.
  * If the CPU has BMI2 support, pass bmi2=1, otherwise pass bmi2=0.
  */
-size_t HUF_decompress1X_usingDTable(void* dst, size_t maxDstSize, const void* cSrc, size_t cSrcSize, const HUF_DTable* DTable, int flags);
+size_t HUF_decompress1X_usingDTable(void* __sized_by(maxDstSize) dst, size_t maxDstSize, const void* __sized_by(cSrcSize) cSrc, size_t cSrcSize, const HUF_DTable* __counted_by(HUF_DTABLE_CAPACITY) DTable, int flags);
 #ifndef HUF_FORCE_DECOMPRESS_X2
-size_t HUF_decompress1X1_DCtx_wksp(HUF_DTable* dctx, void* dst, size_t dstSize, const void* cSrc, size_t cSrcSize, void* workSpace, size_t wkspSize, int flags);
+size_t HUF_decompress1X1_DCtx_wksp(HUF_DTable* __counted_by(HUF_DTABLE_CAPACITY) dctx, void* __sized_by(dstSize) dst, size_t dstSize, const void* __sized_by(cSrcSize) cSrc, size_t cSrcSize, void* __sized_by(wkspSize) workSpace, size_t wkspSize, int flags);
 #endif
-size_t HUF_decompress4X_usingDTable(void* dst, size_t maxDstSize, const void* cSrc, size_t cSrcSize, const HUF_DTable* DTable, int flags);
-size_t HUF_decompress4X_hufOnly_wksp(HUF_DTable* dctx, void* dst, size_t dstSize, const void* cSrc, size_t cSrcSize, void* workSpace, size_t wkspSize, int flags);
+size_t HUF_decompress4X_usingDTable(void* __sized_by(maxDstSize) dst, size_t maxDstSize, const void* __sized_by(cSrcSize) cSrc, size_t cSrcSize, const HUF_DTable* __counted_by(HUF_DTABLE_CAPACITY) DTable, int flags);
+size_t HUF_decompress4X_hufOnly_wksp(HUF_DTable* __counted_by(HUF_DTABLE_CAPACITY) dctx, void* __sized_by(dstSize) dst, size_t dstSize, const void* __sized_by(cSrcSize) cSrc, size_t cSrcSize, void* __sized_by(wkspSize) workSpace, size_t wkspSize, int flags);
 #ifndef HUF_FORCE_DECOMPRESS_X2
-size_t HUF_readDTableX1_wksp(HUF_DTable* DTable, const void* src, size_t srcSize, void* workSpace, size_t wkspSize, int flags);
+size_t HUF_readDTableX1_wksp(HUF_DTable* __counted_by(HUF_DTABLE_CAPACITY) DTable, const void* __sized_by(srcSize) src, size_t srcSize, void* __sized_by(wkspSize) workSpace, size_t wkspSize, int flags);
 #endif
 #ifndef HUF_FORCE_DECOMPRESS_X1
-size_t HUF_readDTableX2_wksp(HUF_DTable* DTable, const void* src, size_t srcSize, void* workSpace, size_t wkspSize, int flags);
+size_t HUF_readDTableX2_wksp(HUF_DTable* __counted_by(HUF_DTABLE_CAPACITY) DTable, const void* __sized_by(srcSize) src, size_t srcSize, void* __sized_by(wkspSize) workSpace, size_t wkspSize, int flags);
 #endif
 
 #endif   /* HUF_H_298734234 */

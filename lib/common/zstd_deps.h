@@ -40,7 +40,13 @@
 #include <stddef.h>
 #include <string.h>
 
-#if defined(__GNUC__) && __GNUC__ >= 4
+#if defined(__SAFE_C__)
+/* Safe C checks the library calls. No parentheses around the arguments: its ownership
+ * checker takes a parenthesized pointer argument for a cast (asks/zstd/01). */
+# define ZSTD_memcpy(d,s,l) memcpy(d,s,l)
+# define ZSTD_memmove(d,s,l) memmove(d,s,l)
+# define ZSTD_memset(p,v,l) memset(p,v,l)
+#elif defined(__GNUC__) && __GNUC__ >= 4
 # define ZSTD_memcpy(d,s,l) __builtin_memcpy((d),(s),(l))
 # define ZSTD_memmove(d,s,l) __builtin_memmove((d),(s),(l))
 # define ZSTD_memset(p,v,l) __builtin_memset((p),(v),(l))

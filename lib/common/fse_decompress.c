@@ -56,11 +56,12 @@
 #define FSE_FUNCTION_NAME(X,Y) FSE_CAT(X,Y)
 #define FSE_TYPE_NAME(X,Y) FSE_CAT(X,Y)
 
-static size_t FSE_buildDTable_internal(FSE_DTable* dt, const short* normalizedCounter, unsigned maxSymbolValue, unsigned tableLog, void* workSpace, size_t wkspSize)
+ZSTD_CAST_FN(FSE_DTable_cellsToBuild, FSE_DECODE_TYPE, FSE_DTable)
+
+static size_t FSE_buildDTable_internal(FSE_DTable* __counted_by(FSE_DTABLE_SIZE_U32(tableLog)) dt, const short* __counted_by(maxSymbolValue + 1) normalizedCounter, unsigned maxSymbolValue, unsigned tableLog, void* __sized_by(wkspSize) workSpace, size_t wkspSize)
 {
-    void* const tdPtr = dt+1;   /* because *dt is unsigned, 32-bits aligned on 32-bits */
-    FSE_DECODE_TYPE* const tableDecode = (FSE_DECODE_TYPE*) (tdPtr);
-    U16* symbolNext = (U16*)workSpace;
+    FSE_DECODE_TYPE* const tableDecode = FSE_DTable_cellsToBuild(dt+1);   /* because *dt is unsigned, 32-bits aligned on 32-bits */
+    U16* symbolNext = (U16*)MEM_u32s(workSpace, wkspSize);
     BYTE* spread = (BYTE*)(symbolNext + maxSymbolValue + 1);
 
     U32 const maxSV1 = maxSymbolValue + 1;
@@ -159,7 +160,7 @@ static size_t FSE_buildDTable_internal(FSE_DTable* dt, const short* normalizedCo
     return 0;
 }
 
-size_t FSE_buildDTable_wksp(FSE_DTable* dt, const short* normalizedCounter, unsigned maxSymbolValue, unsigned tableLog, void* workSpace, size_t wkspSize)
+size_t FSE_buildDTable_wksp(FSE_DTable* __counted_by(FSE_DTABLE_SIZE_U32(tableLog)) dt, const short* __counted_by(maxSymbolValue + 1) normalizedCounter, unsigned maxSymbolValue, unsigned tableLog, void* __sized_by(wkspSize) workSpace, size_t wkspSize)
 {
     return FSE_buildDTable_internal(dt, normalizedCounter, maxSymbolValue, tableLog, workSpace, wkspSize);
 }
@@ -172,11 +173,11 @@ size_t FSE_buildDTable_wksp(FSE_DTable* dt, const short* normalizedCounter, unsi
 *********************************************************/
 
 FORCE_INLINE_TEMPLATE size_t FSE_decompress_usingDTable_generic(
-          void* dst, size_t maxDstSize,
-    const void* cSrc, size_t cSrcSize,
-    const FSE_DTable* dt, const unsigned fast)
+          void* __sized_by(maxDstSize) dst, size_t maxDstSize,
+    const void* __sized_by(cSrcSize) cSrc, size_t cSrcSize,
+    const FSE_DTable* __bidi_indexable dt, const unsigned fast)
 {
-    BYTE* const ostart = (BYTE*) dst;
+    BYTE* const ostart = MEM_bytes(dst, maxDstSize);
     BYTE* op = ostart;
     BYTE* const omax = op + maxDstSize;
     BYTE* const olimit = omax-3;
@@ -186,10 +187,10 @@ FORCE_INLINE_TEMPLATE size_t FSE_decompress_usingDTable_generic(
     FSE_DState_t state2;
 
     /* Init */
-    CHECK_F(BIT_initDStream(&bitD, cSrc, cSrcSize));
+    CHECK_F(BIT_INIT_DSTREAM(bitD, cSrc, cSrcSize));
 
-    FSE_initDState(&state1, &bitD, dt);
-    FSE_initDState(&state2, &bitD, dt);
+    FSE_INIT_DSTATE(state1, &bitD, dt);
+    FSE_INIT_DSTATE(state2, &bitD, dt);
 
     RETURN_ERROR_IF(BIT_reloadDStream(&bitD)==BIT_DStream_overflow, corruption_detected, "");
 
@@ -240,20 +241,24 @@ typedef struct {
     short ncount[FSE_MAX_SYMBOL_VALUE + 1];
 } FSE_DecompressWksp;
 
+ZSTD_CAST_FN(FSE_DecompressWksp_of, FSE_DecompressWksp, U32)
+
 
 FORCE_INLINE_TEMPLATE size_t FSE_decompress_wksp_body(
-        void* dst, size_t dstCapacity,
-        const void* cSrc, size_t cSrcSize,
-        unsigned maxLog, void* workSpace, size_t wkspSize,
+        void* __sized_by(dstCapacity) dst, size_t dstCapacity,
+        const void* __sized_by(cSrcSize) cSrc, size_t cSrcSize,
+        unsigned maxLog, void* __sized_by(wkspSize) workSpace, size_t wkspSize,
         int bmi2)
 {
-    const BYTE* const istart = (const BYTE*)cSrc;
+    const BYTE* const istart = MEM_cbytes(cSrc, cSrcSize);
     const BYTE* ip = istart;
+    size_t ipSize = cSrcSize;
     unsigned tableLog;
     unsigned maxSymbolValue = FSE_MAX_SYMBOL_VALUE;
-    FSE_DecompressWksp* const wksp = (FSE_DecompressWksp*)workSpace;
+    U32* const ws = MEM_u32s(workSpace, wkspSize);
+    FSE_DecompressWksp* const wksp = FSE_DecompressWksp_of(ws);
     size_t const dtablePos = sizeof(FSE_DecompressWksp) / sizeof(FSE_DTable);
-    FSE_DTable* const dtable = (FSE_DTable*)workSpace + dtablePos;
+    FSE_DTable* const dtable = ws + dtablePos;
 
     FSE_STATIC_ASSERT((FSE_MAX_SYMBOL_VALUE + 1) % 2 == 0);
     if (wkspSize < sizeof(*wksp)) return ERROR(GENERIC);
@@ -263,40 +268,40 @@ FORCE_INLINE_TEMPLATE size_t FSE_decompress_wksp_body(
 
     /* normal FSE decoding mode */
     {   size_t const NCountLength =
-            FSE_readNCount_bmi2(wksp->ncount, &maxSymbolValue, &tableLog, istart, cSrcSize, bmi2);
+            FSE_readNCount_bounded(wksp->ncount, FSE_MAX_SYMBOL_VALUE + 1, &maxSymbolValue, &tableLog, istart, cSrcSize, bmi2);
         if (FSE_isError(NCountLength)) return NCountLength;
         if (tableLog > maxLog) return ERROR(tableLog_tooLarge);
         assert(NCountLength <= cSrcSize);
         ip += NCountLength;
-        cSrcSize -= NCountLength;
+        ipSize -= NCountLength;
     }
 
     if (FSE_DECOMPRESS_WKSP_SIZE(tableLog, maxSymbolValue) > wkspSize) return ERROR(tableLog_tooLarge);
     assert(sizeof(*wksp) + FSE_DTABLE_SIZE(tableLog) <= wkspSize);
-    workSpace = (BYTE*)workSpace + sizeof(*wksp) + FSE_DTABLE_SIZE(tableLog);
-    wkspSize -= sizeof(*wksp) + FSE_DTABLE_SIZE(tableLog);
-
-    CHECK_F( FSE_buildDTable_internal(dtable, wksp->ncount, maxSymbolValue, tableLog, workSpace, wkspSize) );
+    {   size_t const used = sizeof(*wksp) + FSE_DTABLE_SIZE(tableLog);
+        BYTE* const wsBytes = (BYTE*)ws;
+        CHECK_F( FSE_buildDTable_internal(dtable, wksp->ncount, maxSymbolValue, tableLog,
+                                          wsBytes + used, wkspSize - used) );
+    }
 
     {
-        const void* ptr = dtable;
-        const FSE_DTableHeader* DTableH = (const FSE_DTableHeader*)ptr;
+        const FSE_DTableHeader* DTableH = FSE_DTable_header(dtable);
         const U32 fastMode = DTableH->fastMode;
 
         /* select fast mode (static) */
-        if (fastMode) return FSE_decompress_usingDTable_generic(dst, dstCapacity, ip, cSrcSize, dtable, 1);
-        return FSE_decompress_usingDTable_generic(dst, dstCapacity, ip, cSrcSize, dtable, 0);
+        if (fastMode) return FSE_decompress_usingDTable_generic(dst, dstCapacity, ip, ipSize, dtable, 1);
+        return FSE_decompress_usingDTable_generic(dst, dstCapacity, ip, ipSize, dtable, 0);
     }
 }
 
 /* Avoids the FORCE_INLINE of the _body() function. */
-static size_t FSE_decompress_wksp_body_default(void* dst, size_t dstCapacity, const void* cSrc, size_t cSrcSize, unsigned maxLog, void* workSpace, size_t wkspSize)
+static size_t FSE_decompress_wksp_body_default(void* __sized_by(dstCapacity) dst, size_t dstCapacity, const void* __sized_by(cSrcSize) cSrc, size_t cSrcSize, unsigned maxLog, void* __sized_by(wkspSize) workSpace, size_t wkspSize)
 {
     return FSE_decompress_wksp_body(dst, dstCapacity, cSrc, cSrcSize, maxLog, workSpace, wkspSize, 0);
 }
 
 #if DYNAMIC_BMI2
-BMI2_TARGET_ATTRIBUTE static size_t FSE_decompress_wksp_body_bmi2(void* dst, size_t dstCapacity, const void* cSrc, size_t cSrcSize, unsigned maxLog, void* workSpace, size_t wkspSize)
+BMI2_TARGET_ATTRIBUTE static size_t FSE_decompress_wksp_body_bmi2(void* __sized_by(dstCapacity) dst, size_t dstCapacity, const void* __sized_by(cSrcSize) cSrc, size_t cSrcSize, unsigned maxLog, void* __sized_by(wkspSize) workSpace, size_t wkspSize)
 {
     return FSE_decompress_wksp_body(dst, dstCapacity, cSrc, cSrcSize, maxLog, workSpace, wkspSize, 1);
 }
@@ -304,7 +309,7 @@ BMI2_TARGET_ATTRIBUTE static size_t FSE_decompress_wksp_body_bmi2(void* dst, siz
 #define FSE_decompress_wksp_body_bmi2 FSE_decompress_wksp_body_default
 #endif
 
-size_t FSE_decompress_wksp_bmi2(void* dst, size_t dstCapacity, const void* cSrc, size_t cSrcSize, unsigned maxLog, void* workSpace, size_t wkspSize, int bmi2)
+size_t FSE_decompress_wksp_bmi2(void* __sized_by(dstCapacity) dst, size_t dstCapacity, const void* __sized_by(cSrcSize) cSrc, size_t cSrcSize, unsigned maxLog, void* __sized_by(wkspSize) workSpace, size_t wkspSize, int bmi2)
 {
     if (ZSTD_USE_BMI2(bmi2)) {
         return FSE_decompress_wksp_body_bmi2(dst, dstCapacity, cSrc, cSrcSize, maxLog, workSpace, wkspSize);

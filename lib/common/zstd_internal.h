@@ -167,11 +167,11 @@ static UNUSED_ATTR const U32 OF_defaultNormLog = OF_DEFAULTNORMLOG;
 /*-*******************************************
 *  Shared functions to include for inlining
 *********************************************/
-static void ZSTD_copy8(void* dst, const void* src) {
-#if defined(ZSTD_ARCH_ARM_NEON) && !defined(__aarch64__)
+static void ZSTD_copy8(void* __sized_by(8) dst, const void* __sized_by(8) src) {
+#if defined(ZSTD_ARCH_ARM_NEON) && !defined(__aarch64__) && !defined(__SAFE_C__)
     vst1_u8((uint8_t*)dst, vld1_u8((const uint8_t*)src));
 #else
-    ZSTD_memcpy(dst, src, 8);
+    ZSTD_memmove(dst, src, 8);  /* src and dst may overlap (ZSTD_overlapCopy8) */
 #endif
 }
 #define COPY8(d,s) do { ZSTD_copy8(d,s); d+=8; s+=8; } while (0)
@@ -180,8 +180,10 @@ static void ZSTD_copy8(void* dst, const void* src) {
    the dst buffer. In circumstances where the op "catches up" to where the
    literal buffer is, there can be partial overlaps in this call on the final
    copy if the literal is being shifted by less than 16 bytes. */
-static void ZSTD_copy16(void* dst, const void* src) {
-#if defined(ZSTD_ARCH_ARM_NEON)
+static void ZSTD_copy16(void* __sized_by(16) dst, const void* __sized_by(16) src) {
+#if defined(__SAFE_C__) || defined(ZSTD_ESBMC)   /* the ESBMC proofs check the Safe C build's code */
+    ZSTD_memmove(dst, src, 16);  /* clang lowers it to one 16-byte load and store */
+#elif defined(ZSTD_ARCH_ARM_NEON)
     vst1q_u8((uint8_t*)dst, vld1q_u8((const uint8_t*)src));
 #elif defined(ZSTD_ARCH_X86_SSE2)
     _mm_storeu_si128((__m128i*)dst, _mm_loadu_si128((const __m128i*)src));
@@ -214,10 +216,14 @@ typedef enum {
  *         - ZSTD_overlap_src_before_dst: The src and dst may overlap, but they MUST be at least 8 bytes apart.
  *           The src buffer must be before the dst buffer.
  */
-MEM_STATIC FORCE_INLINE_ATTR
-void ZSTD_wildcopy(void* dst, const void* src, size_t length, ZSTD_overlap_e const ovtype)
+/* Safe C kernel: the caller is checked to pass dst and src with length + WILDCOPY_OVERLENGTH
+ * bytes each; the loops below touch at most length + WILDCOPY_OVERLENGTH - 1 of them. */
+ZSTD_SAFEC_KERNEL MEM_STATIC FORCE_INLINE_ATTR
+void ZSTD_wildcopy(BYTE* __counted_by(length + WILDCOPY_OVERLENGTH) dst,
+                   const BYTE* __counted_by(length + WILDCOPY_OVERLENGTH) src,
+                   size_t length, ZSTD_overlap_e const ovtype)
 {
-    ptrdiff_t diff = (BYTE*)dst - (const BYTE*)src;
+    ptrdiff_t diff = dst - src;
     const BYTE* ip = (const BYTE*)src;
     BYTE* op = (BYTE*)dst;
     BYTE* const oend = op + length;
@@ -247,11 +253,12 @@ void ZSTD_wildcopy(void* dst, const void* src, size_t length, ZSTD_overlap_e con
     }
 }
 
-MEM_STATIC size_t ZSTD_limitCopy(void* dst, size_t dstCapacity, const void* src, size_t srcSize)
+MEM_STATIC size_t ZSTD_limitCopy(void* ZSTD_NULLABLE __sized_by_or_null(dstCapacity) dst, size_t dstCapacity,
+                                  const void* ZSTD_NULLABLE __sized_by_or_null(srcSize) src, size_t srcSize)
 {
     size_t const length = MIN(dstCapacity, srcSize);
     if (length > 0) {
-        ZSTD_memcpy(dst, src, length);
+        ZSTD_memcpy(MEM_bytes(dst, dstCapacity), MEM_cbytes(src, srcSize), length);
     }
     return length;
 }
@@ -305,14 +312,14 @@ typedef struct {
 /*! ZSTD_getcBlockSize() :
  *  Provides the size of compressed block from block header `src` */
 /*  Used by: decompress, fullbench */
-size_t ZSTD_getcBlockSize(const void* src, size_t srcSize,
+size_t ZSTD_getcBlockSize(const void* __sized_by(srcSize) src, size_t srcSize,
                           blockProperties_t* bpPtr);
 
 /*! ZSTD_decodeSeqHeaders() :
  *  decode sequence header from src */
 /*  Used by: zstd_decompress_block, fullbench */
 size_t ZSTD_decodeSeqHeaders(ZSTD_DCtx* dctx, int* nbSeqPtr,
-                       const void* src, size_t srcSize);
+                       const void* __sized_by(srcSize) src, size_t srcSize);
 
 /**
  * @returns true iff the CPU supports dynamic BMI2 dispatch.

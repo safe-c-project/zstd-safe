@@ -3,13 +3,16 @@
 Branch `safe-c` of zstd v1.6.0 (916e8e70b) ports the decoder, `lib/common` and
 `lib/decompress`, to Safe C. `lib/compress` (phase 2) is not started.
 
-**Status: the decoder is at zero Safe C errors, ownership checks on; speed is the
-open item.** Every file of `lib/common` and `lib/decompress` compiles under `-fsafe-c`
+**Status: the decoder is at zero Safe C errors, ownership checks on, and decodes at
+upstream speed.** Every file of `lib/common` and `lib/decompress` compiles under `-fsafe-c`
 with 0 errors and 0 warnings (it was 232 ownership errors), and zstd's own fuzzer and
 zstreamtest pass when linked with the Safe C decoder (`tests/safec-gate.sh`). Decode
-speed at level 3 is 0.867x of the same compiler without `-fsafe-c`; the ownership
-rework of this round cost 8 points against the previous state of the port built by
-the same compiler (0.944x). That is over the 3% rule: see "Speed, ownership round".
+at level 3 takes 0.96x the cycles of upstream v1.6.0 built by the same compiler without
+`-fsafe-c` (1.04x its speed; it was 0.88x): the sequence copy is one hand-checked kernel,
+`ZSTD_execSequenceFast()`, compiled without run-time checks and proved in bounds by
+ESBMC under preconditions that checked code tests once per block (see "Speed, kernel
+round" and "Kernels proved by ESBMC"). 3.5% of the decoder's lines are in `__unsafe`
+functions (3.3% before this round), plus 23 `__unsafe { }` blocks of a line or two.
 Compiler: `~/git/llvm-safe-c-fam/build.snap-main/bin/clang` (safe-c main 3fdd13e,
 a frozen copy; the scripts default to it, `SAFEC_CC` overrides).
 
@@ -30,13 +33,14 @@ compressor's worker pool) have 57 errors and belong to the compressor phase.
 
 | Gate | Command | Result at the last commit |
 |---|---|---|
-| All of the Safe C gate, one script | `tests/safec-gate.sh` (`T=20` seconds per tester) | PASS: count `0 0 0`; single-to-indexable + single-to-count 0; `fuzzer -T20s -s1` 1442 tests; `zstreamtest -T20s -s1` 1631 tests; golden-decompression 4 decoded, golden-decompression-errors 3 refused; round trip 35 ok |
+| All of the Safe C gate, one script | `tests/safec-gate.sh` (`T=20` seconds per tester) | PASS: count `0 0 0`; single-to-indexable + single-to-count 0; `fuzzer -T20s -s1` 1326 tests; `zstreamtest -T20s -s1` 1381 tests; golden-decompression 4 decoded, golden-decompression-errors 3 refused; round trip 35 ok; ESBMC PASS |
 | Error count | `./safe-c-count.sh` | front 0, all 0, warn 0 |
 | Plain builds unchanged | `make -C lib libzstd.a MOREFLAGS=-Werror`, with and without `ZSTD_LEGACY_SUPPORT=0` | clean (Apple clang 21) |
 | zstd's own tests, system clang | `./safe-c-test.sh` (decodecorpus, fuzzer, zstreamtest; 10 s each, seed 1) | PASS |
 | Byte-identical decode | `./safe-c-build.sh safec`, then `zstd-safec -dc` of 5 files x levels 1..19 and `--ultra -22` | 100 / 100 identical |
 | Mutation fuzz | `./safe-c-fuzz.sh 3000 1 stock asan safec` | see "Fuzz" |
 | Speed | `./safe-c-bench.sh 3 stock fork safec` | see "Speed" |
+| ESBMC proofs of the kernels | `tests/safec-esbmc.sh` (also the last step of `tests/safec-gate.sh`) | PASS: `exec_sequence_fast` proved in 47 s, its planted bug found in 84 s |
 
 `safe-c-build.sh` builds a single-threaded `zstd` CLI with the decoder compiled as
 Safe C (`-fsafe-c -O3`, ownership on), and the compressor,
@@ -86,6 +90,8 @@ above it.
 | `ZSTD_DDict_inPlace/free()` (zstd_ddict.c), `ZSTD_DCtx_inPlace/free()`, `ZSTD_DDictHashSet_free()`, `ZSTD_DDictTable_free()` (zstd_decompress.c) | trusted | caller bytes become a struct that holds pointers (zeroed first under Safe C), and typed pointers go back to the allocator. The `_alloc()` functions are checked: their bodies pass Safe C (calloc under Safe C) |
 | `ZSTD_wildcopy()` (zstd_internal.h) | kernel | its `dst` and `src` are checked at the call to hold `length + WILDCOPY_OVERLENGTH` bytes; its loops touch fewer |
 | `ZSTD_copySequence()` (zstd_decompress_block.c) | kernel | output, literals and match source are each checked at the call against `length + WILDCOPY_OVERLENGTH`; the copies stay within them |
+| `ZSTD_copyMatch()` (zstd_decompress_block.c) | kernel | out and match each hold `matchLength + WILDCOPY_OVERLENGTH` bytes, checked at the call or given by the kernel that calls it |
+| `ZSTD_execSequenceFast()` (zstd_decompress_block.c) | kernel | its own tests of each sequence plus block preconditions tested in checked code; proved by ESBMC (see "Kernels proved by ESBMC") |
 | `HUF_decompress4X1_usingDTable_internal_fast_c_loop()`, `..._4X2_...()` (huf_decompress.c) | kernel | the loops' own limits, recomputed before each pass from pointers `HUF_DecompressFastArgs_init()` made (checked): `olimit` keeps `op[3] <= oend` and `ip[0] >= ilowest`, `ip[s] >= ip[s-1]` is tested, segments are laid out in order. Raw pointers inside; on exit the checked pointers move on by the same distance, keeping their bounds |
 | `g_debuglevel` (debug.c) | `__unsafe` global | a debug knob, set before threads start |
 
@@ -189,6 +195,88 @@ Candidates, in the order to test them:
 This is compiler work or a different typing of those structures, not a hand-checked
 kernel.
 
+### Speed, kernel round
+
+The user's call (2026-12-06): hand-checked `__unsafe _No_bounds_checks` kernels are
+allowed for hot loops, proved safe by ESBMC; target 0.97x of upstream built by the same
+compiler without `-fsafe-c`.
+
+Where the time went: `sample` of the level-3 decode put 85% of the gap in
+`ZSTD_decompressSequences` (Huffman, XXH64 and the FSE table build were within a few
+percent of fork). Marking `ZSTD_execSequence()` `_No_bounds_checks` as a measurement
+closed all of it, so the checks were the conversions of output, literals and match to
+`__counted_by` at the `ZSTD_copySequence()` call, every sequence.
+
+The kernel: `ZSTD_execSequenceFast()` does zstd's own tests of a sequence (literals end by
+`litLimit`, the sequence ends `WILDCOPY_OVERLENGTH` before `oend`, the match is in the
+prefix, or in the extDict segment and then the prefix) in integer form that cannot wrap,
+and copies with `ZSTD_copySequence()` / `ZSTD_copyMatch()`; anything else returns 0 and
+takes the checked `ZSTD_execSequence()`, now out of line. Its preconditions are about the
+bounds of the pointers it is given (op's bounds hold `[prefixStart, oend)`, litPtr's hold
+`[litPtr, litLimit + WILDCOPY_OVERLENGTH)`, dictEnd's hold `[dictEnd - dictSize,
+dictEnd)`); `ZSTD_seqFastBlockOk()` reads them with `__builtin_get_pointer_lower_bound()`
+/ `_upper_bound()` before each block, and a block that fails them is decoded by
+`ZSTD_decompressSequences_checked()`, the same body with the kernel off (constant
+`seqFast` = 0). No block of the corpus or of the gate fails them; the fuzzer found the
+one case that does (an empty `dst` with history elsewhere, no sequences), which is why
+it falls back instead of returning an error.
+
+Bench: `zstd -qdc` of the 5 level-3 files concatenated 300 times (640 MB of frames),
+best of 9 interleaved runs, user time and `cycles elapsed` from `/usr/bin/time -l`
+(cycles are the steadier number: another agent kept the load at 4 to 8). Upstream is
+v1.6.0, built by `build.snap-main` clang without `-fsafe-c`.
+
+| Build | user | cycles (G) | instructions (G) | upstream cycles / cycles |
+|---|---|---|---|---|
+| upstream v1.6.0, no `-fsafe-c` | 1.48 s | 6.112 | 26.64 | 1.000x |
+| port, plain (`fork`, no `-fsafe-c`) | 1.49 s | 6.128 | 26.65 | 0.997x |
+| port, `-fsafe-c`, start of round (4a478dcb0) | 1.68 s | 6.907 | 36.95 | 0.885x |
+| port, `-fsafe-c`, this round | 1.42 s | 5.866 | 31.40 | 1.042x |
+
+Steps (each against upstream in the same interleaved run; the hot loop's register
+allocation moved by up to 15% on small changes, so the order matters less than the end):
+
+| Step | cycles (G) | vs upstream |
+|---|---|---|
+| kernel for prefix matches, block test in the body before the loop | 6.578 | 0.93x |
+| the same with the block test replaced by a constant (measurement only) | 6.061 | 1.01x |
+| extDict matches in the kernel, checked path out of line, test in the body | 6.781 | 0.90x |
+| block test moved out of the body into `ZSTD_decompressSequences()` | 5.879 | 1.04x |
+| checked fallback instance for a block that fails the test | 5.866 | 1.04x |
+
+Any test before the sequence loop, even a call to a `noinline` function, made the loop
+spill the bit container and the repeat offsets (about 10%); in the caller it costs
+nothing. Streaming decode sends about 5% of sequences through extDict (the window wraps
+in the ring buffer), which is why the kernel covers them: out of line, the checked path
+for those cost 10%.
+
+Plain builds: unchanged. The new code is under `__SAFE_C__` (or `ZSTD_ESBMC`, for the
+proof), except that `ZSTD_copySequence()` calls the new `ZSTD_copyMatch()` for its match
+half; the system compiler's and the fork compiler's code for `zstd_decompress_block.c`
+are byte-identical to r2's (`otool -tX` of the object, both compilers).
+`make -C lib libzstd.a MOREFLAGS=-Werror` is clean.
+
+## Kernels proved by ESBMC
+
+`tests/safec-esbmc.sh` (run by `tests/safec-gate.sh`): ESBMC 8.5.0, `--i386-linux --64
+--overflow-check --memory-leak-check`, bounds and pointer checks and unwinding
+assertions on (ESBMC's defaults; an `--unwind` too small fails the proof, checked: 8
+fails). The harness includes the shipped `zstd_decompress_block.c` with
+`-DZSTD_ESBMC` (which keeps the Safe C build's `ZSTD_copy16()`, a 16-byte memmove).
+Each buffer is `malloc`ed at exactly the size the preconditions allow, so any access
+past it is a violation; lengths and offset are unconstrained `size_t`. The script then
+plants a one-off bound in a copy of `lib/` and requires ESBMC to fail.
+
+| Kernel | Lines | Preconditions | Where established | ESBMC bounds | Time |
+|---|---|---|---|---|---|
+| `ZSTD_execSequenceFast()`, with `ZSTD_copySequence()`, `ZSTD_copyMatch()`, `ZSTD_wildcopy()`, `ZSTD_overlapCopy8()` in it (zstd_decompress_block.c, zstd_internal.h) | 39 + 11 + 19 + 33 + 23 | op's bounds hold `[prefixStart, oend)`, `prefixStart <= op`; litPtr's hold `[litPtr, litLimit + 32)`; dictEnd's hold `[dictEnd - dictSize, dictEnd)`. The kernel tests `op <= oend` and `litPtr <= litLimit` itself | `ZSTD_seqFastBlockOk()` in `ZSTD_decompressSequences()`, per block, from the pointers' own bounds; the loop only moves op and litPtr forward | output 1..80 bytes, literals 32..64, dictionary 0..16, any lengths and offset; `--unwind 18` | 47 s; planted `room - WILDCOPY_OVERLENGTH + 1`: FAILED in 84 s |
+
+Not proved, and why: the Huffman 4X fast loops (`HUF_decompress4X?_usingDTable_internal_fast_c_loop()`)
+stay plain `__unsafe` functions over raw pointers, as before; they are within a few percent
+of fork, so they were not touched this round. Their safety rests on table contents
+(every cell's length) built elsewhere, which needs a model of `HUF_readDTableX?` before
+ESBMC can say anything.
+
 ## Where the time goes
 
 PC samples (`SIGPROF` in the process, level-3 corpus) against the fork compiler
@@ -256,6 +344,7 @@ keeps small structs in memory (`safe-c-repros/01-...`).
 | 6e9b42c2b | 0 | 232 | `_Trusted` gone: function-level `__unsafe` or `__unsafe { }` blocks; safec.h updated; the struct allocators checked again |
 | 18056a6f2 | 0 | 232 | XXH64 one check per 32-byte stripe; index checks in the FSE table build (0.895x to 0.915x of fork at level 3) |
 | 0554af103, 28b2db6f4 | 0 | 0 | ownership: DCtx/DDict fields `_Owned` or `_Unchecked` behind accessors, `ZSTD_customMem` a view, bit stream / FSE state / seq tables as views, no pointer-to-pointer parameters; `tests/safec-gate.sh`; 4 run-time traps and 1 ABI crash found by zstd's fuzzer on the Safe C build and fixed |
+| 7a2c22229 | 0 | 0 | `ZSTD_execSequenceFast()` kernel, block preconditions tested once per block, ESBMC proof in the gate (0.885x to 1.04x of upstream at level 3) |
 
 ## Ownership (done for the decoder)
 
@@ -308,7 +397,7 @@ speed loss); `-Wunused-unsafe` fires on a `__unsafe static` that the race rule n
 
 ## Left
 
-1. The 8-point speed loss of this round (above), then the older 5.6 points.
+1. Speed: done at level 3 (1.04x of upstream). Rerun the all-levels table (`./safe-c-bench.sh 3 ...`) on a quiet machine.
 2. `lib/compress` (not started; `FSE_CState_t` is behind `ZSTD_SAFEC_COMPRESSOR`),
    and `pool.c` / `threading.c` with `ZSTD_MULTITHREAD`.
 3. Legacy decoders (`ZSTD_LEGACY_SUPPORT`) are outside the count.

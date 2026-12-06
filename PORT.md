@@ -3,15 +3,15 @@
 Branch `safe-c` of zstd v1.6.0 (916e8e70b) ports the decoder, `lib/common` and
 `lib/decompress`, to Safe C. `lib/compress` (phase 2) is not started.
 
-**Status: stopped on speed.** Every in-scope file compiles under `-fsafe-c` with 0
-front-end errors, the Safe C decoder decodes the corpus byte-identically at every
-level, and it never crashes unchecked on 3,000 mutated frames. With the newest fork
-compiler it decodes level 3 at about 0.915x of the fork compiler without `-fsafe-c`
-(it was 0.895x at the start of this round), still outside the ~3% budget. What is
-left is mostly the sequence stage (about 6 of the 8.5 points), and there the cost is
-the pointer-form bounds checks that `-O3` does not fold and the registers that wide
-pointers take (see "Where the time goes"). Ownership (the `all` column) is not done:
-232 errors.
+**Status: the decoder is at zero Safe C errors, ownership checks on; speed is the
+open item.** Every file of `lib/common` and `lib/decompress` compiles under `-fsafe-c`
+with 0 errors and 0 warnings (it was 232 ownership errors), and zstd's own fuzzer and
+zstreamtest pass when linked with the Safe C decoder (`tests/safec-gate.sh`). Decode
+speed at level 3 is 0.867x of the same compiler without `-fsafe-c`; the ownership
+rework of this round cost 8 points against the previous state of the port built by
+the same compiler (0.944x). That is over the 3% rule: see "Speed, ownership round".
+Compiler: `~/git/llvm-safe-c-fam/build.snap-main/bin/clang` (safe-c main 3fdd13e,
+a frozen copy; the scripts default to it, `SAFEC_CC` overrides).
 
 ## How the counts are taken
 
@@ -19,19 +19,19 @@ pointers take (see "Where the time goes"). Ownership (the `all` column) is not d
 ./safe-c-count.sh        # per file: front, all, warn
 ```
 
-`front` is `-fsafe-c -fsyntax-only -ferror-limit=0 -w -Ilib -Ilib/common
--DZSTD_LEGACY_SUPPORT=0 -mllvm -safe-c-ownership=false`: bounds, null, types, casts.
-`all` is the same without the ownership flag, the command of the brief; ownership
-errors appear only in a file whose front-end errors are gone. `warn` is `front`
-without `-w`: `-Wbounds-safety-single-to-count` is only a warning there, and every
-one is a trap at run time (two were, see the repros). Headers count once per `.c`
-file that includes them.
+`all` is `-fsafe-c -fsyntax-only -ferror-limit=0 -w -Ilib -Ilib/common
+-DZSTD_LEGACY_SUPPORT=0`: every rule, ownership included. `front` adds
+`-mllvm -safe-c-ownership=false` (bounds, null, types, casts only). `warn` is `all`
+without `-w`. Headers count once per `.c` file that includes them. The count is the
+single-threaded build: with `-DZSTD_MULTITHREAD`, `pool.c` and `threading.c` (the
+compressor's worker pool) have 57 errors and belong to the compressor phase.
 
 ## Gates
 
 | Gate | Command | Result at the last commit |
 |---|---|---|
-| Error count | `./safe-c-count.sh` | front 0, warn 0, all 232 |
+| All of the Safe C gate, one script | `tests/safec-gate.sh` (`T=20` seconds per tester) | PASS: count `0 0 0`; single-to-indexable + single-to-count 0; `fuzzer -T20s -s1` 1442 tests; `zstreamtest -T20s -s1` 1631 tests; golden-decompression 4 decoded, golden-decompression-errors 3 refused; round trip 35 ok |
+| Error count | `./safe-c-count.sh` | front 0, all 0, warn 0 |
 | Plain builds unchanged | `make -C lib libzstd.a MOREFLAGS=-Werror`, with and without `ZSTD_LEGACY_SUPPORT=0` | clean (Apple clang 21) |
 | zstd's own tests, system clang | `./safe-c-test.sh` (decodecorpus, fuzzer, zstreamtest; 10 s each, seed 1) | PASS |
 | Byte-identical decode | `./safe-c-build.sh safec`, then `zstd-safec -dc` of 5 files x levels 1..19 and `--ultra -22` | 100 / 100 identical |
@@ -39,7 +39,7 @@ file that includes them.
 | Speed | `./safe-c-bench.sh 3 stock fork safec` | see "Speed" |
 
 `safe-c-build.sh` builds a single-threaded `zstd` CLI with the decoder compiled as
-Safe C (`-fsafe-c -mllvm -safe-c-ownership=false -O3`), and the compressor,
+Safe C (`-fsafe-c -O3`, ownership on), and the compressor,
 dictBuilder and programs by the system compiler with upstream's flags. Safe C
 objects link with stock objects: stock code calling Safe C code is fine. The other
 direction is refused at link time: a Safe C file that calls a function compiled
@@ -158,6 +158,37 @@ Plain builds: this round's changes are under `__SAFE_C__` (or `XXH_SAFEC_BUILD`)
 except one declaration split in the FSE table build; the system compiler's code for
 `zstd_decompress_block.c` is byte-identical to that of 568e75cd1.
 
+### Speed, ownership round
+
+One run, `zstd -b -d -i1` of the 5 level-3 files, best of 8 rounds with the binaries
+interleaved, load average 2.9 (other jobs on the machine), all three built by
+`build.snap-main` clang with `safe-c-build.sh`:
+
+| Build | MB/s | vs fork |
+|---|---|---|
+| fork: this tree, no `-fsafe-c` (`NAME=r2fork ./safe-c-build.sh fork`) | 2128.0 | 1.000x |
+| Safe C, previous port state 8d6e33f4a, ownership off | 2008.1 | 0.944x |
+| Safe C, this round, ownership on | 1844.8 | 0.867x |
+
+The round lost 8.1% against the previous state, which breaks the 3% rule; it is
+recorded here and not yet fixed (the budget ran out before the cause was isolated).
+What is known: linking this round's objects with the previous `huf_decompress.o`
+recovered about half (0.90x to 0.95x of the previous state in a noisier run), so
+about half is in the Huffman decoder and half in `zstd_decompress_block.c`.
+Candidates, in the order to test them:
+
+1. HUF fast loops: they were `__unsafe _No_bounds_checks` kernels; such functions are
+   still ownership-checked and may not hold local arrays of pointers, so they became
+   plain `__unsafe` functions over `__unsafe_indexable` locals read from `_Unchecked
+   __bidi_indexable` args fields through accessors. Compare the loops' assembly.
+2. Sequence stage: `seqState_t` no longer holds the tables and the bit stream (no
+   nested views), the three tables are a `__counted_by` view, `litPtr` is passed by
+   value and advanced by the caller, DCtx pointer fields are read through accessors.
+3. The match copy of a dictionary-spanning match is now `ZSTD_safecopy()` (rare).
+
+This is compiler work or a different typing of those structures, not a hand-checked
+kernel.
+
 ## Where the time goes
 
 PC samples (`SIGPROF` in the process, level-3 corpus) against the fork compiler
@@ -224,14 +255,63 @@ keeps small structs in memory (`safe-c-repros/01-...`).
 | f1ee0247e | 0 | 232 | decoder runs under `-fsafe-c`; Huffman kernels in registers; sequence copy kernel; counted bitstream and FSE state |
 | 6e9b42c2b | 0 | 232 | `_Trusted` gone: function-level `__unsafe` or `__unsafe { }` blocks; safec.h updated; the struct allocators checked again |
 | 18056a6f2 | 0 | 232 | XXH64 one check per 32-byte stripe; index checks in the FSE table build (0.895x to 0.915x of fork at level 3) |
+| 0554af103, 28b2db6f4 | 0 | 0 | ownership: DCtx/DDict fields `_Owned` or `_Unchecked` behind accessors, `ZSTD_customMem` a view, bit stream / FSE state / seq tables as views, no pointer-to-pointer parameters; `tests/safec-gate.sh`; 4 run-time traps and 1 ABI crash found by zstd's fuzzer on the Safe C build and fixed |
 
-## Ownership (not done)
+## Ownership (done for the decoder)
 
-232 errors in the `all` column: 127 pointer fields that store borrows (the DCtx,
-DDict, HUF args), 73 `ZSTD_customMem` passed by value (it holds the allocator's
-`opaque`), 12 pointer-to-pointer parameters, 8 pointer casts, 6 globals holding
-pointers (the default tables), the rest single cases. They are a design decision
-(which DCtx fields are `_Owned`, `_Unchecked` or indices), not mechanical.
+How the 232 errors went away:
+
+| Was | Now |
+|---|---|
+| DCtx fields that point into the caller's buffers or the DCtx itself (tables, window, literals, `ddict`) | `_Unchecked`, read only through `ZSTD_DCtx_<field>()` accessors (`ZSTD_DCTX_ACCESSOR`, one `__unsafe { }` each); zstd.h's contract keeps the window and a referenced DDict alive |
+| `ddictLocal`, `ddictSet`, `inBuff`, the hash set's table, `DDict.dictBuffer` | `_Owned`; moved out with `ZSTD_TAKE()` to free; `outBuff` is computed from `inBuff` |
+| `ZSTD_customMem` by value (73 sites) | a `_View`; contexts keep a `ZSTD_customMemStore` (`_Unchecked` opaque) with load/store helpers |
+| `ZSTD_inBuffer.src`, `ZSTD_outBuffer.dst` | `_Unchecked` (a function may change one view; `ZSTD_decompressStream()` changes two); two trusted accessors |
+| `BIT_DStream_t`, `BIT_CStream_t`, `FSE_DState_t`, the sequence tables | `_View` structs with `__counted_by` fields, set by macros in the function that declares them |
+| pointer-to-pointer parameters | results returned, or a count the caller adds |
+| casts between table and header types | `ZSTD_CAST_FN` functions (function-level `__unsafe`, bounds kept) |
+
+`__unsafe` in `lib/common`, `lib/decompress`, `zstd.h`: 62 sites, 284 of 24,509 lines
+(1.16%), counted as each function-level `__unsafe` body, each `__unsafe { }` block and
+each cast function. Lines changed against v1.6.0 in those directories: 2768 added,
+1338 removed of 25,677 (about 11%).
+
+Traps the Safe C build had that only zstd's own testers found (all fixed):
+`&entropy->LLTable` used as a workspace over three tables; `XXH_memcpy()` returning
+memcpy's result with length 0; `_Take()` of the counted hash set table; a zero-size
+`output->dst` stored in a one-object pointer; and `ZSTD_DDict_dictContent()` returning
+a bounded pointer to test code compiled without `-fsafe-c` (a crash, not a trap).
+
+## Compiler asks (this round)
+
+Standalone repros, one per file, in
+`/private/tmp/claude-501/s/814337870465/scratchpad/asks/zstd/` (not committed):
+
+| File | What |
+|---|---|
+| `01-paren-arg-is-a-pointer-cast.c` | a parenthesized pointer argument is treated as a cast |
+| `02-cast-between-pointer-free-types.c` | a cast between types that hold no pointers has no ownership rule (14 cast functions) |
+| `03-struct-with-function-pointer-by-value.c` | a struct of function pointers "owns memory" and cannot be passed by value (73 sites) |
+| `04-one-changed-view-per-function.c` | only one `_View` may change per function (in/out buffers became `_Unchecked`) |
+| `12-pointer-into-either-of-two-buffers.c` | a pointer that is in one borrowed parameter or another by path is rejected (6 sites) |
+| `13-return-memcpy-result-traps-on-zero-length.c` | accepted, traps at run time |
+| `14-take-of-counted-field-loses-count.c` | `_Take()` of a counted field gives one element; indexing it compiles and traps |
+| `15-wide-pointer-result-changes-abi-silently.c` | an extern function with a wide-pointer result links with plain callers and crashes |
+
+Seen, no repro written yet: no nested views or arrays of borrows; a view with a
+`__bidi_indexable` field has no layout rule; a callee cannot set a view's pointer from
+another parameter; arithmetic on `_Unchecked` pointers counts as following them;
+`(&x)->p` count-group assignment is rejected; `_Unchecked` is not honored on
+pointer-to-pointer fields; `__unsafe _No_bounds_checks` functions keep ownership
+checks, so a kernel cannot hold a local array of pointers (probably part of the
+speed loss); `-Wunused-unsafe` fires on a `__unsafe static` that the race rule needs.
+
+## Left
+
+1. The 8-point speed loss of this round (above), then the older 5.6 points.
+2. `lib/compress` (not started; `FSE_CState_t` is behind `ZSTD_SAFEC_COMPRESSOR`),
+   and `pool.c` / `threading.c` with `ZSTD_MULTITHREAD`.
+3. Legacy decoders (`ZSTD_LEGACY_SUPPORT`) are outside the count.
 
 ## Repros (`safe-c-repros/`, not committed)
 

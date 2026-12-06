@@ -202,7 +202,7 @@ ZSTD_SAFEC_TRUSTED static ZSTD_DDictSlot* _Owned ZSTD_NULLABLE __counted_by_or_n
 ZSTD_DDictHashSet_takeTable(ZSTD_DDictHashSet* hashSet, size_t n)
 {
     ZSTD_DDictSlot* const table = hashSet->ddictPtrTable;
-    assert(n == hashSet->ddictPtrTableSize);
+    assert(n == hashSet->ddictPtrTableSize); (void)n;
     hashSet->ddictPtrTable = NULL;
     hashSet->ddictPtrTableSize = 0;
     return table;
